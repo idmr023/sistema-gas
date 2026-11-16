@@ -65,7 +65,8 @@ async function ConfiguracionPageContent() {
         <h2 className="card-title">🔒 Acceso</h2>
         <p className="text-sm text-slate-600">
           Las contraseñas se gestionan por usuario. Cada quien cambia la suya en el primer
-          inicio; los administradores pueden restablecerlas desde Usuarios.
+          inicio; los roles <strong>ADMIN</strong> y <strong>DESARROLLADOR</strong> pueden
+          restablecerlas y borrar el 2FA de cualquiera desde Usuarios.
         </p>
         <div className="mt-3 border-t border-slate-100 pt-3">
           <a href="/usuarios" className="text-sm font-bold text-brand-600">

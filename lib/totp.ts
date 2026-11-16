@@ -64,8 +64,28 @@ export function urlQr(nombre: string, secreto: string): string {
   return totp.toString();
 }
 
-/** Ventana de tolerancia del reloj (en pasos de 30 s). 2 = ±60 s. */
+/** Ventana base de tolerancia del reloj (en pasos de 30 s). 2 = ±60 s. */
 export const VENTANA_TOTP = 2;
+
+/** Segundos de cada paso TOTP (periodo estándar de 30 s). */
+export const SEGUNDOS_PASO = 30;
+
+/**
+ * Ventana en la que se acepta un código (en pasos de 30 s). 6 = ±3 min.
+ *
+ * ±60 s se queda corto: un celular con la hora manual o mal sincronizada
+ * queda fuera y el usuario no puede entrar nunca. ±3 min es el desfase que
+ * tolera AWS Cognito para TOTP, y mantiene una superficie de ataque pequeña
+ * (13 códigos válidos a la vez).
+ */
+export const VENTANA_TOTP_MAX = 6;
+
+/**
+ * Ventana usada solo para DIAGNOSTICAR (nunca para aceptar): 60 = ±30 min.
+ * Permite medir el desfase real de un celular muy desajustado y decírselo
+ * al usuario en vez de un "código incorrecto" sin más.
+ */
+export const VENTANA_TOTP_DIAGNOSTICO = 60;
 
 /** Quita espacios y guiones que algunas apps de autenticación agregan. */
 export function normalizarCodigo(codigo: string): string {
@@ -75,8 +95,13 @@ export function normalizarCodigo(codigo: string): string {
 /**
  * Verifica un código TOTP.
  * Devuelve el desfase (delta) en pasos de 30 s, o `null` si no coincide.
+ * Delta negativo = el celular va atrasado; positivo = va adelantado.
  */
-export function validarTotp(secreto: string, codigo: string): number | null {
+export function validarTotp(
+  secreto: string,
+  codigo: string,
+  ventana = VENTANA_TOTP_MAX,
+): number | null {
   const limpio = normalizarCodigo(codigo);
   if (!/^\d{6}$/.test(limpio)) return null;
   const totp = new TOTP({
@@ -88,13 +113,37 @@ export function validarTotp(secreto: string, codigo: string): number | null {
     secret: secreto,
   });
   try {
-    return totp.validate({ token: limpio, window: VENTANA_TOTP });
+    return totp.validate({ token: limpio, window: ventana });
   } catch {
     return null;
   }
 }
 
-/** Verifica código TOTP con tolerancia de reloj (±VENTANA_TOTP pasos). */
+/** Verifica código TOTP con tolerancia de reloj (±VENTANA_TOTP_MAX pasos). */
 export function verificarTotp(secreto: string, codigo: string): boolean {
   return validarTotp(secreto, codigo) !== null;
+}
+
+/**
+ * Busca en qué paso habría coincidido el código, aunque esté fuera de la
+ * ventana de aceptación. Sirve para decirle al usuario cuánto tiene el
+ * celular desfasado en lugar de un "código incorrecto" sin más.
+ */
+export function detectarDesfase(
+  secreto: string,
+  codigo: string,
+  ventanaMax = VENTANA_TOTP_DIAGNOSTICO,
+): number | null {
+  return validarTotp(secreto, codigo, ventanaMax);
+}
+
+/** Convierte un desfase en pasos a un texto legible ("1 min 30 s"). */
+export function describeDesfase(delta: number): string {
+  const total = Math.abs(delta) * SEGUNDOS_PASO;
+  const min = Math.floor(total / 60);
+  const seg = total % 60;
+  const partes: string[] = [];
+  if (min) partes.push(`${min} min`);
+  if (seg) partes.push(`${seg} s`);
+  return partes.join(" ") || "0 s";
 }

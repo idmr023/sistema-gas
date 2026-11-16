@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { leerPendiente } from "@/lib/session";
 import { preparar2fa } from "@/app/login/actions";
+import RelojCelular from "@/components/reloj-celular";
 import Activar2faForm from "./activar-form";
 import Reiniciar2faForm from "./reiniciar-form";
 
@@ -88,6 +89,7 @@ export default async function Configurar2faPage() {
               3. Escribe el código que muestra la app:
             </p>
             <Activar2faForm />
+            <RelojCelular servidorIso={new Date().toISOString()} />
           </div>
         </div>
       </div>

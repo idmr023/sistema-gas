@@ -76,6 +76,35 @@ async function VentasPageContent({
     }),
   ]);
 
+  // React 19 no permite pasar objetos que no sean planos (Decimal de Prisma)
+  // de un Server Component a un Client Component: se serializan a número/ISO.
+  const filas = ventas.map((v) => ({
+    id: v.id,
+    fecha: v.fecha.toISOString(),
+    clienteNombre: v.clienteNombre,
+    telefono: v.telefono,
+    direccion: v.direccion,
+    premium: v.premium,
+    cantidad: v.cantidad,
+    valorUnitario: num(v.valorUnitario),
+    total: num(v.total),
+    aCuenta: num(v.aCuenta),
+    saldo: num(v.saldo),
+    estado: v.estado,
+    prestado: v.prestado,
+    regresado: v.regresado,
+    notas: v.notas,
+    marca: v.marca,
+    repartidor: v.repartidor,
+    pagos: v.pagos.map((p) => ({
+      id: p.id,
+      monto: num(p.monto),
+      metodo: p.metodo,
+      fecha: p.fecha.toISOString(),
+      referencia: p.referencia,
+    })),
+  }));
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -152,7 +181,7 @@ async function VentasPageContent({
             <Link href="/ventas/nueva" className="font-bold text-brand-600">Nueva venta</Link>.
           </p>
         ) : (
-          ventas.map((v) => <VentaFila key={v.id} venta={v} />)
+          filas.map((v) => <VentaFila key={v.id} venta={v} />)
         )}
       </div>
     </div>

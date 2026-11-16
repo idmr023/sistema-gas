@@ -13,17 +13,17 @@ export type VentaFila = {
   direccion: string | null;
   premium: boolean;
   cantidad: number;
-  valorUnitario: unknown;
-  total: unknown;
-  aCuenta: unknown;
-  saldo: unknown;
+  valorUnitario: number;
+  total: number;
+  aCuenta: number;
+  saldo: number;
   estado: "PENDIENTE" | "PARCIAL" | "PAGADO";
   prestado: boolean;
   regresado: boolean;
   notas: string | null;
   marca: { nombre: string } | null;
   repartidor: { nombre: string } | null;
-  pagos: { id: number; monto: unknown; metodo: string; fecha: Date | string; referencia: string | null }[];
+  pagos: { id: number; monto: number; metodo: string; fecha: Date | string; referencia: string | null }[];
 };
 
 function PagoForm({ venta, onListo }: { venta: VentaFila; onListo: () => void }) {

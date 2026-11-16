@@ -149,9 +149,16 @@ try {
   let fila = await db.query(`SELECT two_factor_secret FROM usuarios WHERE nombre = $1`, [USER]);
   let secreto = descifrarSecreto(fila.rows[0].two_factor_secret);
   res = await post("/login/2fa/configurar", { ...campos(g.html), codigo: totp(secreto) });
-  ok(res.r.status === 303 && loc(res.r) === "/login/2fa", `activar → ${loc(res.r)}`);
+  ok(
+    res.r.status === 303 && loc(res.r) === "/dashboard" && Boolean(jar.gas_session),
+    `activar 2FA (el código ya se validó) → sesión completa ${loc(res.r)}`,
+  );
 
-  console.log("4) Verificar 2FA");
+  console.log("4) Verificar 2FA en un nuevo inicio de sesión");
+  olvidar();
+  g = await get("/login");
+  res = await post("/login", { ...campos(g.html), nombre: USER, password: PASS_NUEVA });
+  ok(res.r.status === 303 && loc(res.r) === "/login/2fa", `pide el código → ${loc(res.r)}`);
   g = await get("/login/2fa");
   res = await post("/login/2fa", { ...campos(g.html), codigo: totp(secreto) });
   ok(
@@ -206,12 +213,9 @@ try {
   console.log("8) El código nuevo sí funciona");
   g = await get("/login/2fa/configurar");
   res = await post("/login/2fa/configurar", { ...campos(g.html), codigo: totp(secreto2) });
-  ok(res.r.status === 303 && loc(res.r) === "/login/2fa", `activar → ${loc(res.r)}`);
-  g = await get("/login/2fa");
-  res = await post("/login/2fa", { ...campos(g.html), codigo: totp(secreto2) });
   ok(
-    res.r.status === 303 && loc(res.r) === "/dashboard",
-    `entra con la clave nueva → ${loc(res.r)}`,
+    res.r.status === 303 && loc(res.r) === "/dashboard" && Boolean(jar.gas_session),
+    `activar con la clave nueva → ${loc(res.r)}`,
   );
 
   console.log("9) Tolerancia de reloj: código del paso anterior (±30 s)");

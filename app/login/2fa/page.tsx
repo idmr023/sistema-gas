@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { leerPendiente } from "@/lib/session";
+import RelojCelular from "@/components/reloj-celular";
 import TotpForm from "./totp-form";
 
 export const metadata = { title: "Verificación en dos pasos" };
@@ -37,9 +38,7 @@ export default async function Verificar2faPage() {
             >
               Generar una clave nueva
             </Link>
-            <p className="mt-2 text-[11px] text-slate-400">
-              Hora del servidor: {new Date().toUTCString()}
-            </p>
+            <RelojCelular servidorIso={new Date().toISOString()} />
           </div>
         </div>
       </div>

@@ -1,20 +1,38 @@
 /** Utilidades de fecha: las fechas se guardan como `YYYY-MM-DD` (UTC a medianoche). */
 
-function pad(n: number): string {
-  return String(n).padStart(2, "0");
+/**
+ * Zona horaria del negocio (Perú). Importante: el servidor puede estar en
+ * UTC (Render, Neon) mientras el negocio cierra el día a las 23:59 hora
+ * local. Sin fijar la zona, "hoy" cambiaría a las 19:00 (UTC-5) y los pagos
+ * registrados por la tarde se fecharían en el día siguiente.
+ * Se puede cambiar con la variable de entorno ZONA_HORARIA.
+ */
+const ZONA_POR_DEFECTO = "America/Lima";
+
+function zonaNegocio(): string {
+  const z = process.env.ZONA_HORARIA?.trim();
+  return z || ZONA_POR_DEFECTO;
 }
 
-/** Fecha local de hoy (según la PC del negocio). */
+/** 'YYYY-MM-DD' de un instante, en la zona horaria del negocio. */
+function isoEnZona(d: Date): string {
+  const partes = new Intl.DateTimeFormat("en-CA", {
+    timeZone: zonaNegocio(),
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(d);
+  const get = (tipo: string) => partes.find((p) => p.type === tipo)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+/** Fecha de hoy (según la zona horaria del negocio). */
 export function hoyISO(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return isoEnZona(new Date());
 }
 
 /** Hoy menos N días. */
 export function diasAtrasISO(n: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - n);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return moverDias(hoyISO(), -n);
 }
 
 /** 'YYYY-MM-DD' → objeto Date (medianoche UTC) para Prisma @db.Date. */

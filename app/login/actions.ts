@@ -10,7 +10,13 @@ import {
   destruirSesion,
   leerPendiente,
 } from "@/lib/session";
-import { cifrarSecreto, descifrarSecreto, verificarTotp } from "@/lib/totp";
+import {
+  cifrarSecreto,
+  descifrarSecreto,
+  describeDesfase,
+  detectarDesfase,
+  validarTotp,
+} from "@/lib/totp";
 
 export type EstadoLogin = { error?: string };
 
@@ -40,12 +46,46 @@ export type Datos2fa = {
   mensaje?: string;
 };
 
-/** Siguiente paso del flujo de login según el estado del usuario. */
-async function avanzar(usuario: UsuarioConRol): Promise<never> {
+/**
+ * Valida un código TOTP y devuelve un mensaje de error útil.
+ *
+ * Un código puede fallar por dos motivos muy distintos:
+ *  - el usuario escribió mal el código;
+ *  - el reloj del celular va desfasado y el código "correcto" cae fuera de
+ *    la ventana de tolerancia.
+ * El segundo caso era el que más confundía: el mensaje culpaba a la hora del
+ * celular sin decir cuánto era el desfase. Ahora se mide y se explica.
+ */
+function errorDeCodigo(secreto: string, codigo: string): string | null {
+  if (validarTotp(secreto, codigo) !== null) return null;
+
+  // ¿El código era válido pero con otro reloj? Se busca con una ventana
+  // amplia solo para diagnosticar (nunca para aceptar).
+  const desfase = detectarDesfase(secreto, codigo);
+  if (desfase !== null && desfase !== 0) {
+    const magnitud = describeDesfase(desfase);
+    return desfase < 0
+      ? `El código es correcto, pero tu celular está ${magnitud} atrasado respecto al servidor. Ajusta la hora del celular (activa la hora automática) e inténtalo otra vez.`
+      : `El código es correcto, pero tu celular está ${magnitud} adelantado respecto al servidor. Ajusta la hora del celular (activa la hora automática) e inténtalo otra vez.`;
+  }
+
+  return "Código incorrecto o expirado. Revisa la hora del celular (activa la hora automática) o genera una clave nueva.";
+}
+
+/**
+ * Siguiente paso del flujo de login según el estado del usuario.
+ * `dosFaVerificado` indica que el código 2FA ya se validó en este mismo
+ * flujo (configuración inicial): en ese caso se entra directo, sin pedir
+ * el código otra vez.
+ */
+async function avanzar(
+  usuario: UsuarioConRol,
+  dosFaVerificado = false,
+): Promise<never> {
   if (usuario.mustChangePassword) redirect("/login/cambiar");
   if (usuario.rol.requiere2fa && !usuario.twoFactorEnabled)
     redirect("/login/2fa/configurar");
-  if (usuario.rol.requiere2fa) redirect("/login/2fa");
+  if (usuario.rol.requiere2fa && !dosFaVerificado) redirect("/login/2fa");
   await crearSesion(usuario.id, usuario.nombre, usuario.rol.nombre, usuario.rolId);
   await destruirPendiente();
   redirect("/dashboard");
@@ -217,18 +257,15 @@ export async function _activar2fa(
         "No pudimos leer tu clave de 2FA. Genera una clave nueva para continuar.",
     };
   }
-  if (!verificarTotp(secreto, codigo)) {
-    return {
-      error:
-        "Código incorrecto o expirado. Revisa la hora del celular (activa la hora automática) o genera una clave nueva.",
-    };
-  }
+  const error = errorDeCodigo(secreto, codigo);
+  if (error) return { error };
 
   await prisma.usuario.update({
     where: { id: usuario.id },
     data: { twoFactorEnabled: true },
   });
-  return avanzar({ ...usuario, twoFactorEnabled: true });
+  // El código ya se validó: se entra directo, sin volver a pedirlo.
+  return avanzar({ ...usuario, twoFactorEnabled: true }, true);
 }
 
 /* ── 3c. Login con 2FA ya activado ──────────────────────────── */
@@ -251,12 +288,8 @@ export async function _verificar2fa(
         "No pudimos leer tu clave de 2FA. Genera una clave nueva para continuar.",
     };
   }
-  if (!verificarTotp(secreto, codigo)) {
-    return {
-      error:
-        "Código incorrecto o expirado. Revisa la hora del celular (activa la hora automática) o genera una clave nueva.",
-    };
-  }
+  const error = errorDeCodigo(secreto, codigo);
+  if (error) return { error };
 
   // Código correcto: ya no hay pasos pendientes → sesión completa.
   await crearSesion(usuario.id, usuario.nombre, usuario.rol.nombre, usuario.rolId);

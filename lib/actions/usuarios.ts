@@ -115,6 +115,41 @@ export async function restablecer2fa(id: number): Promise<ResultadoUsuario> {
   return { ok: true };
 }
 
+/**
+ * Restablece la contraseña de un usuario a la indicada y obliga a cambiarla
+ * en su próximo inicio de sesión (igual que una contraseña inicial).
+ */
+export async function restablecerContrasena(
+  _prev: ResultadoUsuario,
+  formData: FormData,
+): Promise<ResultadoUsuario> {
+  await exigirPermisoApi("usuarios");
+
+  const id = Number(formData.get("id"));
+  const password = String(formData.get("password") ?? "");
+
+  if (!Number.isInteger(id) || id <= 0) {
+    return { ok: false, error: "Usuario inválido." };
+  }
+  if (!passwordValida(password)) {
+    return { ok: false, error: "La contraseña debe tener al menos 8 caracteres." };
+  }
+
+  try {
+    await prisma.usuario.update({
+      where: { id },
+      data: {
+        passwordHash: hashPassword(password),
+        mustChangePassword: true,
+      },
+    });
+  } catch {
+    return { ok: false, error: "No se pudo restablecer la contraseña." };
+  }
+  revalidatePath("/usuarios");
+  return { ok: true };
+}
+
 export async function listarUsuarios() {
   await exigirSesionApi();
   return prisma.usuario.findMany({

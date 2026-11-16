@@ -402,11 +402,13 @@ try {
 
   console.log("5) Pago Yape pendiente → asignación a venta");
   const ref = `op-e2e-${Date.now()}`;
+  // La fecha va en la zona del negocio (igual que lib/dates.ts), no en UTC:
+  // CURRENT_DATE en Neon devuelve el día UTC, que ya es el siguiente en Perú.
   const ins = await db.query(
     `INSERT INTO pagos (fecha, monto, metodo, estado, origen, referencia, pagador, nota, created_at)
-     VALUES (CURRENT_DATE, 15.50, 'YAPE', 'PENDIENTE', 'IMAP', $1, 'Cliente E2E', 'Pago detectado por correo', now())
+     VALUES ($1, 15.50, 'YAPE', 'PENDIENTE', 'IMAP', $2, 'Cliente E2E', 'Pago detectado por correo', now())
      RETURNING id`,
-    [ref],
+    [hoyLocal(), ref],
   );
   const pagoId = ins.rows[0].id;
   ok(Number.isInteger(pagoId), `pago PENDIENTE creado (id ${pagoId})`);

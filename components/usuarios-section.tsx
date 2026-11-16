@@ -5,6 +5,7 @@ import {
   eliminarUsuario,
   guardarUsuario,
   restablecer2fa,
+  restablecerContrasena,
   type ResultadoUsuario,
 } from "@/lib/actions/usuarios";
 import BotonEliminar from "@/components/boton-eliminar";
@@ -15,6 +16,7 @@ type Usuario = {
   email: string;
   rolId: number;
   rolNombre: string;
+  rolRequiere2fa: boolean;
   telefono: string | null;
   activo: boolean;
   twoFactorEnabled: boolean;
@@ -47,11 +49,23 @@ export default function UsuariosSection({
   roles: Rol[];
 }) {
   const [estado, submit, pendiente] = useActionState(guardarUsuario, inicial);
+  const [estadoPass, submitPass, pendientePass] = useActionState(
+    restablecerContrasena,
+    inicial,
+  );
   const [editando, setEditando] = useState<number | null>(null);
   const [nuevo, setNuevo] = useState(false);
+  const [cambiandoPass, setCambiandoPass] = useState<number | null>(null);
+  const [verClave, setVerClave] = useState(false);
 
   const usuarioEditando = editando ? usuarios.find((u) => u.id === editando) : null;
+  const usuarioPass = cambiandoPass ? usuarios.find((u) => u.id === cambiandoPass) : null;
   const mostrandoForm = nuevo || usuarioEditando;
+
+  function cerrarPass() {
+    setCambiandoPass(null);
+    setVerClave(false);
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -64,6 +78,7 @@ export default function UsuariosSection({
             onClick={() => {
               setNuevo(true);
               setEditando(null);
+              cerrarPass();
             }}
             className="btn btn-primary btn-sm"
           >
@@ -81,7 +96,7 @@ export default function UsuariosSection({
                 <th>2FA</th>
                 <th>Teléfono</th>
                 <th>Estado</th>
-                <th className="w-28"></th>
+                <th className="w-36">Acciones</th>
               </tr>
             </thead>
             <tbody>
@@ -92,7 +107,27 @@ export default function UsuariosSection({
                   <td>
                     <span className="badge badge-slate">{u.rolNombre}</span>
                   </td>
-                  <td>{u.twoFactorEnabled ? "✅" : "—"}</td>
+                  <td>
+                    {u.twoFactorEnabled ? (
+                      <span className="badge badge-green" title="2FA activo">
+                        ✅ Activo
+                      </span>
+                    ) : u.rolRequiere2fa ? (
+                      <span
+                        className="badge badge-amber"
+                        title="Su rol exige 2FA: tendrá que configurarlo al entrar"
+                      >
+                        ⏳ Pendiente
+                      </span>
+                    ) : (
+                      <span
+                        className="badge badge-slate"
+                        title="Su rol no exige 2FA"
+                      >
+                        — No aplica
+                      </span>
+                    )}
+                  </td>
                   <td className="text-slate-500">{u.telefono || "—"}</td>
                   <td>
                     {u.activo ? (
@@ -103,6 +138,19 @@ export default function UsuariosSection({
                   </td>
                   <td className="text-center">
                     <div className="flex items-center justify-center gap-1">
+                      <button
+                        type="button"
+                        title={`Cambiar la contraseña de ${u.nombre}`}
+                        onClick={() => {
+                          setCambiandoPass(cambiandoPass === u.id ? null : u.id);
+                          setVerClave(false);
+                          setEditando(null);
+                          setNuevo(false);
+                        }}
+                        className="btn btn-ghost btn-sm"
+                      >
+                        🔒
+                      </button>
                       {u.twoFactorEnabled && (
                         <BotonEliminar
                           accion={() => restablecer2fa(u.id)}
@@ -116,8 +164,10 @@ export default function UsuariosSection({
                         onClick={() => {
                           setEditando(u.id);
                           setNuevo(false);
+                          cerrarPass();
                         }}
                         className="btn btn-ghost btn-sm"
+                        title={`Editar ${u.nombre}`}
                       >
                         ✏️
                       </button>
@@ -134,7 +184,81 @@ export default function UsuariosSection({
             </tbody>
           </table>
         </div>
+        <p className="mt-3 text-xs text-slate-500">
+          🔒 cambia la contraseña de un usuario · 🔑 borra su 2FA para que lo
+          reconfigure por QR al entrar · ✏️ edita sus datos.
+        </p>
       </section>
+
+      {/* Cambio de contraseña */}
+      {usuarioPass && (
+        <section className="card">
+          <h2 className="card-title">🔒 Cambiar contraseña · {usuarioPass.nombre}</h2>
+          {estadoPass.ok ? (
+            <div className="flex flex-col gap-3">
+              <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700">
+                ✅ Contraseña actualizada. {usuarioPass.nombre} deberá cambiarla
+                en su próximo inicio de sesión.
+              </p>
+              <div>
+                <button type="button" onClick={cerrarPass} className="btn btn-ghost">
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form action={submitPass} data-form="password" className="flex flex-col gap-3">
+              <input type="hidden" name="id" value={usuarioPass.id} />
+
+              <div className="max-w-md">
+                <label className="label" htmlFor="pass-nueva">
+                  Nueva contraseña
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="pass-nueva"
+                    name="password"
+                    type={verClave ? "text" : "password"}
+                    className="input"
+                    required
+                    minLength={8}
+                    maxLength={128}
+                    placeholder="Mínimo 8 caracteres"
+                    autoComplete="new-password"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setVerClave((v) => !v)}
+                    className="btn btn-ghost btn-sm shrink-0"
+                    title={verClave ? "Ocultar" : "Mostrar"}
+                  >
+                    {verClave ? "🙈" : "👁"}
+                  </button>
+                </div>
+                <p className="mt-1 text-xs text-slate-500">
+                  Al guardarla, {usuarioPass.nombre} tendrá que elegir otra al
+                  entrar. Comunícasela por un canal seguro.
+                </p>
+              </div>
+
+              {estadoPass.error && (
+                <p className="rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-600">
+                  {estadoPass.error}
+                </p>
+              )}
+
+              <div className="flex gap-2">
+                <button type="submit" disabled={pendientePass} className="btn btn-primary">
+                  {pendientePass ? "Guardando…" : "Guardar contraseña"}
+                </button>
+                <button type="button" onClick={cerrarPass} className="btn btn-ghost">
+                  Cancelar
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      )}
 
       {/* Formulario */}
       {mostrandoForm && (
@@ -144,7 +268,7 @@ export default function UsuariosSection({
               ? `✏️ Editar: ${usuarioEditando.nombre}`
               : "➕ Nuevo usuario"}
           </h2>
-          <form action={submit} className="flex flex-col gap-3">
+          <form action={submit} data-form="usuario" className="flex flex-col gap-3">
             <input type="hidden" name="id" value={usuarioEditando?.id ?? ""} />
 
             <div className="grid gap-3 sm:grid-cols-2">
