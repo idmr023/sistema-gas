@@ -82,7 +82,11 @@ async function ReportesPageContent({
       take: 100,
     }),
     prisma.venta.count({ where: { prestado: true, regresado: false } }),
-    prisma.pago.groupBy({ by: ["metodo"], where: { fecha: where.fecha }, _sum: { monto: true } }),
+    prisma.pago.groupBy({
+      by: ["metodo"],
+      where: { fecha: where.fecha, estado: "CONFIRMADO" }, // solo dinero confirmado
+      _sum: { monto: true },
+    }),
     prisma.cliente.count(),
   ]);
 

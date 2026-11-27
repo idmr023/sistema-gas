@@ -7,6 +7,7 @@ import {
   guardarRepartidor,
   type ResultadoCfg,
 } from "@/lib/actions/config";
+import { generarTokenCelular } from "@/lib/actions/notificador";
 
 const inicial: ResultadoCfg = { ok: false };
 
@@ -140,12 +141,101 @@ export function ImapForm({ cfg }: { cfg: Record<string, string> }) {
           <label className="label" htmlFor="imap_folder">Carpeta</label>
           <input id="imap_folder" name="imap_folder" className="input" defaultValue={cfg.imap_folder ?? "INBOX"} />
         </div>
+        <div className="sm:col-span-3">
+          <label className="label" htmlFor="imap_remitentes">Dominios confiables del remitente</label>
+          <input
+            id="imap_remitentes"
+            name="imap_remitentes"
+            className="input"
+            defaultValue={cfg.imap_remitentes ?? ""}
+            placeholder="dominio-del-banco.com.pe"
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            Solo los correos de estos dominios con firma DKIM válida confirman pagos. Los demás quedan
+            como &quot;sin verificar&quot; y no se aplican a ninguna venta.
+          </p>
+        </div>
       </div>
       <Aviso estado={estado} />
       <button className="btn btn-primary" disabled={pendiente}>
         {pendiente ? "Guardando…" : "Guardar"}
       </button>
     </form>
+  );
+}
+
+/* ── Celular verificador (Yape / Plin) ─────────────── */
+
+export function CelularForm({
+  cfg,
+  puedeGenerarToken,
+}: {
+  cfg: Record<string, string>;
+  puedeGenerarToken: boolean;
+}) {
+  const { estado, accion, pendiente } = useGuardado();
+  const [token, setToken] = useState<string | null>(null);
+  const [generando, setGenerando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const configurado = Boolean(cfg.notificador_token_hash);
+  const url = typeof window === "undefined" ? "" : `${window.location.origin}/api/notificador`;
+
+  async function generar() {
+    if (configurado && !confirm("El token actual dejará de funcionar y habrá que ponerlo de nuevo en el celular. ¿Continuar?")) return;
+    setGenerando(true);
+    setError(null);
+    try {
+      const r = await generarTokenCelular();
+      if (r.ok && r.token) setToken(r.token);
+      else setError(r.error ?? "No se pudo generar.");
+    } catch {
+      setError("No se pudo generar el token.");
+    }
+    setGenerando(false);
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      {puedeGenerarToken && (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" className="btn btn-ghost" onClick={generar} disabled={generando}>
+              {generando ? "Generando…" : configurado ? "🔄 Cambiar token del celular" : "🔑 Generar token del celular"}
+            </button>
+            {error && <span className="text-sm font-semibold text-red-600">{error}</span>}
+          </div>
+          {token && (
+            <div className="rounded-xl bg-amber-50 p-3 text-sm ring-1 ring-amber-200">
+              <p className="font-bold text-amber-800">Copia estos datos en la app del celular. El token no se vuelve a mostrar.</p>
+              <p className="mt-2 text-xs text-slate-500">Dirección</p>
+              <code className="block break-all rounded bg-white px-2 py-1 font-mono text-xs">{url}</code>
+              <p className="mt-2 text-xs text-slate-500">Token</p>
+              <code className="block break-all rounded bg-white px-2 py-1 font-mono text-xs">{token}</code>
+            </div>
+          )}
+        </div>
+      )}
+
+      <form action={accion} className="flex flex-col gap-3">
+        <input type="hidden" name="grupo" value="celular" />
+        <div className="sm:max-w-xs">
+          <label className="label" htmlFor="verificacion_minutos">Alertar si el banco no avisa en (min)</label>
+          <input
+            id="verificacion_minutos"
+            name="verificacion_minutos"
+            type="number"
+            min="1"
+            max="240"
+            className="input"
+            defaultValue={cfg.verificacion_minutos || "15"}
+          />
+        </div>
+        <Aviso estado={estado} />
+        <button className="btn btn-primary" disabled={pendiente}>
+          {pendiente ? "Guardando…" : "Guardar"}
+        </button>
+      </form>
+    </div>
   );
 }
 

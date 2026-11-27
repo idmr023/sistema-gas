@@ -5,13 +5,13 @@ CREATE SCHEMA IF NOT EXISTS "public";
 CREATE TYPE "EstadoVenta" AS ENUM ('PENDIENTE', 'PARCIAL', 'PAGADO');
 
 -- CreateEnum
-CREATE TYPE "MetodoPago" AS ENUM ('EFECTIVO', 'YAPE', 'TRANSFERENCIA', 'OTRO', 'TARJETA');
+CREATE TYPE "MetodoPago" AS ENUM ('EFECTIVO', 'YAPE', 'TRANSFERENCIA', 'OTRO', 'TARJETA', 'PLIN');
 
 -- CreateEnum
-CREATE TYPE "OrigenPago" AS ENUM ('MANUAL', 'IMAP', 'WEBHOOK');
+CREATE TYPE "OrigenPago" AS ENUM ('MANUAL', 'IMAP', 'WEBHOOK', 'CELULAR');
 
 -- CreateEnum
-CREATE TYPE "EstadoPago" AS ENUM ('PENDIENTE', 'CONFIRMADO');
+CREATE TYPE "EstadoPago" AS ENUM ('PENDIENTE', 'CONFIRMADO', 'POR_VERIFICAR');
 
 -- CreateEnum
 CREATE TYPE "TipoNotificacion" AS ENUM ('INFO', 'VENTA', 'YAPE', 'ALERTA');
@@ -128,9 +128,30 @@ CREATE TABLE "pagos" (
     "referencia" TEXT,
     "pagador" TEXT,
     "nota" TEXT,
+    "verificado_en" TIMESTAMP(3),
+    "alertado_en" TIMESTAMP(3),
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "pagos_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "avisos_pago" (
+    "id" SERIAL NOT NULL,
+    "clave_unica" TEXT NOT NULL,
+    "paquete" TEXT NOT NULL,
+    "app" TEXT,
+    "titulo" TEXT,
+    "texto" TEXT,
+    "recibido_en" TIMESTAMP(3) NOT NULL,
+    "monto" DECIMAL(10,2),
+    "pagador" TEXT,
+    "referencia" TEXT,
+    "resultado" TEXT NOT NULL,
+    "pago_id" INTEGER,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "avisos_pago_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -255,6 +276,18 @@ CREATE INDEX "pagos_venta_id_idx" ON "pagos"("venta_id");
 CREATE INDEX "pagos_referencia_idx" ON "pagos"("referencia");
 
 -- CreateIndex
+CREATE INDEX "pagos_estado_created_at_idx" ON "pagos"("estado", "created_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "avisos_pago_clave_unica_key" ON "avisos_pago"("clave_unica");
+
+-- CreateIndex
+CREATE INDEX "avisos_pago_created_at_idx" ON "avisos_pago"("created_at");
+
+-- CreateIndex
+CREATE INDEX "avisos_pago_pago_id_idx" ON "avisos_pago"("pago_id");
+
+-- CreateIndex
 CREATE INDEX "inventario_diario_fecha_idx" ON "inventario_diario"("fecha");
 
 -- CreateIndex
@@ -298,6 +331,9 @@ ALTER TABLE "ventas" ADD CONSTRAINT "ventas_repartidor_id_fkey" FOREIGN KEY ("re
 
 -- AddForeignKey
 ALTER TABLE "pagos" ADD CONSTRAINT "pagos_venta_id_fkey" FOREIGN KEY ("venta_id") REFERENCES "ventas"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "avisos_pago" ADD CONSTRAINT "avisos_pago_pago_id_fkey" FOREIGN KEY ("pago_id") REFERENCES "pagos"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "inventario_diario" ADD CONSTRAINT "inventario_diario_marca_id_fkey" FOREIGN KEY ("marca_id") REFERENCES "marcas"("id") ON DELETE CASCADE ON UPDATE CASCADE;

@@ -42,13 +42,14 @@ export async function GET(req: NextRequest) {
       orderBy: [{ fecha: "asc" }, { id: "asc" }],
     });
     const filas: (string | number)[][] = [
-      ["Fecha", "Venta", "Cliente", "Método", "Origen", "Referencia", "Monto", "Nota"],
+      ["Fecha", "Venta", "Cliente", "Método", "Origen", "Estado", "Referencia", "Monto", "Nota"],
       ...pagos.map((g) => [
         fechaLarga(fechaAISO(g.fecha)),
         g.ventaId ?? "",
         g.venta?.clienteNombre ?? "",
         g.metodo,
         g.origen,
+        g.estado,
         g.referencia ?? "",
         aDecimal(num(g.monto)),
         g.nota ?? "",

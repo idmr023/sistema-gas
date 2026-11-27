@@ -71,3 +71,8 @@ export function moverDias(iso: string, dias: number): string {
   const f = new Date(Date.UTC(y, m - 1, d + dias));
   return f.toISOString().slice(0, 10);
 }
+
+/** Minutos transcurridos desde un instante (epoch ms) hasta ahora. */
+export function minutosDesde(ms: number): number {
+  return Math.round((Date.now() - ms) / 60_000);
+}

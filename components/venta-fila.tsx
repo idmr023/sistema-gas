@@ -23,7 +23,14 @@ export type VentaFila = {
   notas: string | null;
   marca: { nombre: string } | null;
   repartidor: { nombre: string } | null;
-  pagos: { id: number; monto: number; metodo: string; fecha: Date | string; referencia: string | null }[];
+  pagos: {
+    id: number;
+    monto: number;
+    metodo: string;
+    fecha: Date | string;
+    referencia: string | null;
+    estado: string;
+  }[];
 };
 
 function PagoForm({ venta, onListo }: { venta: VentaFila; onListo: () => void }) {
@@ -63,6 +70,7 @@ function PagoForm({ venta, onListo }: { venta: VentaFila; onListo: () => void })
           <select id={`metodo-${venta.id}`} name="metodo" className="input">
             <option value="EFECTIVO">Efectivo</option>
             <option value="YAPE">Yape</option>
+            <option value="PLIN">Plin</option>
             <option value="TRANSFERENCIA">Transferencia</option>
             <option value="OTRO">Otro</option>
             <option value="TARJETA">Tarjeta</option>
@@ -96,6 +104,9 @@ export default function VentaFila({ venta }: { venta: VentaFila }) {
   const pagado = num(venta.aCuenta);
   const saldo = num(venta.saldo);
   const iso = typeof venta.fecha === "string" ? venta.fecha : venta.fecha.toISOString();
+  const porVerificar = venta.pagos
+    .filter((p) => p.estado === "POR_VERIFICAR")
+    .reduce((s, p) => s + num(p.monto), 0);
 
   async function toggleRegresado() {
     setCargando(true);
@@ -137,6 +148,9 @@ export default function VentaFila({ venta }: { venta: VentaFila }) {
           ) : (
             <span className="badge badge-amber">Saldo {sol(saldo)}</span>
           )}
+          {porVerificar > 0 && (
+            <span className="mt-1 block text-[11px] font-bold text-amber-700">⏳ {sol(porVerificar)} por verificar</span>
+          )}
         </div>
       </button>
 
@@ -166,6 +180,9 @@ export default function VentaFila({ venta }: { venta: VentaFila }) {
                       )}{" "}
                       · {p.metodo}
                       {p.referencia ? ` · ${p.referencia}` : ""}
+                      {p.estado === "POR_VERIFICAR" && (
+                        <span className="ml-1 font-bold text-amber-700">· ⏳ esperando aviso del banco</span>
+                      )}
                     </span>
                     <span className="font-bold">{sol(num(p.monto))}</span>
                   </li>

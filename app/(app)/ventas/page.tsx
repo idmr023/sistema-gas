@@ -61,7 +61,7 @@ async function VentasPageContent({
         marca: { select: { nombre: true } },
         repartidor: { select: { nombre: true } },
         pagos: {
-          select: { id: true, monto: true, metodo: true, fecha: true, referencia: true },
+          select: { id: true, monto: true, metodo: true, fecha: true, referencia: true, estado: true },
           orderBy: { createdAt: "asc" },
         },
       },
@@ -102,6 +102,7 @@ async function VentasPageContent({
       metodo: p.metodo,
       fecha: p.fecha.toISOString(),
       referencia: p.referencia,
+      estado: p.estado,
     })),
   }));
 

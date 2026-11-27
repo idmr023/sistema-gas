@@ -1,10 +1,12 @@
 import { Suspense } from "react";
 import { prisma } from "@/lib/prisma";
-import { exigirPermiso } from "@/lib/auth";
+import { minutosDesde } from "@/lib/dates";
+import { exigirPermiso, getPermisos } from "@/lib/auth";
 import {
   NegocioForm,
   NotificacionesForm,
   ImapForm,
+  CelularForm,
   MarcasSection,
   RepartidoresSection,
 } from "@/components/config-forms";
@@ -21,12 +23,14 @@ export default function ConfiguracionPage() {
 }
 
 async function ConfiguracionPageContent() {
-  await exigirPermiso("configuracion");
+  const sesion = await exigirPermiso("configuracion");
+  const permisos = await getPermisos(sesion.rolId);
 
-  const [filas, marcas, reps] = await Promise.all([
+  const [filas, marcas, reps, avisos] = await Promise.all([
     prisma.config.findMany(),
     prisma.marca.findMany({ orderBy: [{ activo: "desc" }, { nombre: "asc" }] }),
     prisma.repartidor.findMany({ orderBy: { activo: "desc" } }),
+    prisma.avisoPago.findMany({ orderBy: { createdAt: "desc" }, take: 15 }),
   ]);
 
   const cfg: Record<string, string> = {};
@@ -47,6 +51,42 @@ async function ConfiguracionPageContent() {
       <section className="card">
         <h2 className="card-title">🟣 Pagos Yape y avisos</h2>
         <NotificacionesForm cfg={cfg} />
+      </section>
+
+      <section className="card">
+        <h2 className="card-title">📱 Celular verificador (Yape / Plin)</h2>
+        <p className="mb-3 text-xs text-slate-500">
+          Un celular del negocio con Yape y las apps de banco reenvía cada notificación de pago recibido.
+          Los pagos Yape/Plin/transferencia que registra el cajero quedan <strong>por verificar</strong> hasta
+          que llega ese aviso; si no llega a tiempo, se alerta.
+        </p>
+        <EstadoCelular cfg={cfg} />
+        <CelularForm cfg={cfg} puedeGenerarToken={permisos.includes("verificar_pagos")} />
+        <div className="mt-4 border-t border-slate-100 pt-3">
+          <p className="card-title">Últimos avisos recibidos</p>
+          {avisos.length === 0 ? (
+            <p className="text-xs text-slate-400">Aún no llega ningún aviso del celular.</p>
+          ) : (
+            <ul className="space-y-2 text-xs">
+              {avisos.map((a) => (
+                <li key={a.id} className="rounded-lg bg-slate-50 px-3 py-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold">
+                      {a.app ?? a.paquete} · {a.recibidoEn.toLocaleString("es-PE", { timeZone: "America/Lima" })}
+                    </span>
+                    <span className={RESULTADO[a.resultado]?.clase ?? "badge badge-slate"}>
+                      {RESULTADO[a.resultado]?.texto ?? a.resultado}
+                      {a.monto ? ` · S/ ${Number(a.monto).toFixed(2)}` : ""}
+                    </span>
+                  </div>
+                  <p className="mt-1 break-words text-slate-500">
+                    {[a.titulo, a.texto].filter(Boolean).join(" — ")}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </section>
 
       <section className="card">
@@ -99,5 +139,43 @@ async function ConfiguracionPageContent() {
         />
       </section>
     </div>
+  );
+}
+
+const RESULTADO: Record<string, { texto: string; clase: string }> = {
+  CONCILIADO: { texto: "Verificó una venta", clase: "badge badge-green" },
+  SIN_VENTA: { texto: "Dinero sin venta", clase: "badge badge-amber" },
+  DUPLICADO: { texto: "Repetido", clase: "badge badge-slate" },
+  IGNORADO: { texto: "Ignorado", clase: "badge badge-slate" },
+  NO_RECONOCIDO: { texto: "App no reconocida", clase: "badge badge-red" },
+  PROCESANDO: { texto: "Procesando", clase: "badge badge-blue" },
+};
+
+function EstadoCelular({ cfg }: { cfg: Record<string, string> }) {
+  if (!cfg.notificador_token_hash) {
+    return (
+      <p className="mb-3 rounded-xl bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-600">
+        ⚪ Sin configurar: genera el token y ponlo en la app del celular.
+      </p>
+    );
+  }
+  const ultimo = Date.parse(cfg.notificador_ultimo_contacto ?? "");
+  if (!Number.isFinite(ultimo)) {
+    return (
+      <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-700">
+        🟡 Token generado, el celular aún no se conectó.
+      </p>
+    );
+  }
+  const min = minutosDesde(ultimo);
+  const hora = new Date(ultimo).toLocaleString("es-PE", { timeZone: "America/Lima" });
+  return min <= 35 ? (
+    <p className="mb-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700">
+      🟢 Conectado · último contacto {hora}
+    </p>
+  ) : (
+    <p className="mb-3 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-600">
+      🔴 Sin conexión desde {hora} (hace {min} min)
+    </p>
   );
 }

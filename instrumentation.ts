@@ -6,8 +6,15 @@ export async function register() {
   if (globalRef.__revisorYape) return; // evita duplicados con hot reload
 
   const { revisarCorreo } = await import("./lib/imap");
+  const { revisarVerificaciones } = await import("./lib/conciliacion");
 
   const tick = async () => {
+    // Pagos Yape/Plin declarados sin aviso del banco y celular verificador caído.
+    try {
+      await revisarVerificaciones();
+    } catch (e) {
+      console.warn("[verificacion] revisión fallida:", e instanceof Error ? e.message : e);
+    }
     try {
       const r = await revisarCorreo();
       if (r.ok && r.nuevos > 0) {

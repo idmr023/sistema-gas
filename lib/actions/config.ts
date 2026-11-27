@@ -22,7 +22,9 @@ const CLAVES = [
   "imap_user",
   "imap_pass",
   "imap_folder",
+  "imap_remitentes",
   "sonido_yape",
+  "verificacion_minutos",
 ] as const;
 
 const esquema = z.record(

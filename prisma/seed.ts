@@ -21,6 +21,7 @@ const REPARTIDORES = ["Adolfo", "David", "Michael", "Jose"];
 const TODOS_PERMISOS = [
   "ventas",
   "pagos",
+  "verificar_pagos",
   "clientes",
   "inventario",
   "cajas",
@@ -80,6 +81,8 @@ const CONFIG_DEFAULTS: Record<string, string> = {
   imap_user: "",
   imap_pass: "",
   imap_folder: "INBOX",
+  imap_remitentes: "",
+  verificacion_minutos: "15",
 };
 
 async function main() {

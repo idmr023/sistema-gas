@@ -3,7 +3,8 @@ import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import { prisma } from "./prisma";
 import { notificar } from "./notify";
-import { num } from "./money";
+import { parsearCorreoYape } from "./parser-avisos";
+import { registrarEvidencia } from "./conciliacion";
 import { hoyISO, isoAFecha } from "./dates";
 
 export type ResultadoRevision = {
@@ -19,65 +20,38 @@ async function configuracion(): Promise<Record<string, string>> {
   return Object.fromEntries(filas.map((f) => [f.clave, f.valor ?? ""]));
 }
 
-/** 'S/ 1.234,56' | 'S/ 1234.56' → 1234.56 */
-function aMonto(t: string): number {
-  let s = t.replace(/[^\d.,]/g, "");
-  if (s.includes(",") && s.includes(".")) {
-    s = s.lastIndexOf(",") > s.lastIndexOf(".") ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, "");
-  } else if (s.includes(",")) {
-    s = /,\d{1,2}$/.test(s) ? s.replace(",", ".") : s.replace(/,/g, "");
+/** Dominios de remitente aceptados como avisos reales de Yape. */
+function dominiosConfiables(valor: string | undefined): string[] {
+  return (valor ?? "")
+    .split(/[\s,;]+/)
+    .map((d) => d.trim().toLowerCase().replace(/^@/, ""))
+    .filter(Boolean);
+}
+
+function dominioCoincide(dominio: string, permitidos: string[]): boolean {
+  return permitidos.some((p) => dominio === p || dominio.endsWith(`.${p}`));
+}
+
+/**
+ * ¿El correo viene de verdad del banco? Cualquiera puede escribir un correo
+ * que diga "te yapearon": se exige un remitente de la lista y que el servidor
+ * que lo recibió (su cabecera Authentication-Results, la primera) diga dkim=pass
+ * para ese mismo dominio.
+ */
+function remitenteVerificado(remitente: string, authResults: string | null, permitidos: string[]): boolean {
+  const dominio = remitente.split("@")[1]?.toLowerCase() ?? "";
+  if (!dominio || !dominioCoincide(dominio, permitidos) || !authResults) return false;
+  for (const m of authResults.matchAll(/dkim=pass[^;]*?header\.(?:d|i)=@?([a-z0-9.-]+)/gi)) {
+    const firmado = m[1].toLowerCase();
+    if (dominio === firmado || dominio.endsWith(`.${firmado}`)) return true;
   }
-  const n = Number(s);
-  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
-}
-
-export type DatosYape = {
-  monto: number;
-  referencia: string | null;
-  pagador: string | null;
-};
-
-/** Intenta extraer los datos de un pago de Yape del texto del correo. */
-export function parsearYape(texto: string): DatosYape | null {
-  const plano = texto.replace(/\s+/g, " ");
-  if (!/yape/i.test(plano)) return null;
-
-  const montoMatch =
-    plano.match(/S\/\s*([\d.,]+)/i) || plano.match(/(?:monto|pag[oó])\s*[: ]\s*([\d.,]+)/i);
-  if (!montoMatch) return null;
-  const monto = aMonto(montoMatch[1]);
-  if (!monto) return null;
-
-  const refMatch = plano.match(
-    /(?:operaci[oó]n|c[oó]digo|transacci[oó]n|n[°º]?)\s*(?:n[°º])?\s*[:#-]?\s*([A-Za-z0-9-]{4,30})/i,
-  );
-
-  const pagadorMatch =
-    plano.match(/(?:de|por|pagado por|enviado por|remitente)\s*:?\s+([A-ZÁÉÍÓÚÑ][\p{L}.'-]{1,25}(?:\s+[A-ZÁÉÍÓÚÑ][\p{L}.'-]{1,25}){0,3})/u) ||
-    plano.match(/\b([A-ZÁÉÍÓÚÑ][\p{L}.'-]{1,25}\s+[A-ZÁÉÍÓÚÑ][\p{L}.'-]{1,25})\b/u);
-
-  return {
-    monto,
-    referencia: refMatch?.[1] ?? null,
-    pagador: pagadorMatch?.[1]?.trim() ?? null,
-  };
-}
-
-/** Si solo una venta abierta tiene exactamente ese saldo, la cubre. */
-async function asignarAutomatico(monto: number): Promise<number | null> {
-  const candidatas = await prisma.venta.findMany({
-    where: { estado: { in: ["PENDIENTE", "PARCIAL"] }, saldo: monto },
-    orderBy: { fecha: "desc" },
-    take: 2,
-    select: { id: true },
-  });
-  if (candidatas.length !== 1) return null;
-  return candidatas[0].id;
+  return false;
 }
 
 /** Revisa el buzón una vez. Devuelve cuántos correos se procesaron. */
 export async function revisarCorreo(): Promise<ResultadoRevision> {
   const cfg = await configuracion();
+  const permitidos = dominiosConfiables(cfg.imap_remitentes);
 
   if (cfg.imap_enabled !== "1") return { ok: false, revisados: 0, nuevos: 0, error: "Revisión desactivada." };
   if (!cfg.imap_host || !cfg.imap_user || !cfg.imap_pass) {
@@ -142,45 +116,46 @@ export async function revisarCorreo(): Promise<ResultadoRevision> {
           .join(" ")
           .trim();
         const plano = `${asunto} ${extraido || (fuente ? fuente.toString("utf8") : "")}`;
-        const datos = parsearYape(plano);
+        const datos = parsearCorreoYape(plano);
         const cuerpo = plano.replace(/\s+/g, " ").trim().slice(0, 1500);
+        const authResults =
+          email?.headerLines.find((h) => h.key === "authentication-results")?.line ?? null;
+        let pagoId: number | null = null;
 
-        if (datos) {
-          const ventaId = await asignarAutomatico(datos.monto);
+        if (datos && remitenteVerificado(remitente, authResults, permitidos)) {
+          const r = await registrarEvidencia({
+            monto: datos.monto,
+            metodo: "YAPE",
+            etiqueta: "Correo Yape",
+            pagador: datos.pagador,
+            referencia: datos.referencia,
+            recibidoEn: email?.date ?? new Date(),
+            origen: "IMAP",
+          });
+          pagoId = r.pagoId;
+        } else if (datos) {
+          // Sin remitente verificado no es evidencia: queda visible pero no confirma nada.
           const pago = await prisma.pago.create({
             data: {
               fecha: isoAFecha(hoyISO()),
               monto: datos.monto,
               metodo: "YAPE",
               origen: "IMAP",
-              estado: ventaId ? "CONFIRMADO" : "PENDIENTE",
+              estado: "PENDIENTE",
               referencia: datos.referencia,
               pagador: datos.pagador,
-              ventaId,
-              nota: ventaId ? "Conciliado automáticamente" : "Pendiente de asignar a una venta",
+              nota: permitidos.length
+                ? `Correo SIN VERIFICAR (remitente ${remitente || "desconocido"})`
+                : "Correo sin verificar: configura los remitentes confiables",
             },
           });
-
-          if (ventaId) {
-            await recalcularVenta(ventaId);
-            await notificar({
-              tipo: "YAPE",
-              titulo: `Yape aplicado: S/ ${datos.monto.toFixed(2)}`,
-              mensaje: `Venta #${ventaId}${datos.pagador ? ` · ${datos.pagador}` : ""}${
-                datos.referencia ? ` · op. ${datos.referencia}` : ""
-              }`,
-              meta: { pagoId: pago.id, ventaId },
-            });
-          } else {
-            await notificar({
-              tipo: "YAPE",
-              titulo: `Nuevo Yape: S/ ${datos.monto.toFixed(2)}`,
-              mensaje: `${datos.pagador ?? "Sin nombre"}${
-                datos.referencia ? ` · op. ${datos.referencia}` : ""
-              } · asignar en Pagos`,
-              meta: { pagoId: pago.id },
-            });
-          }
+          pagoId = pago.id;
+          await notificar({
+            tipo: "ALERTA",
+            titulo: `Correo de Yape sin verificar: S/ ${datos.monto.toFixed(2)}`,
+            mensaje: `Remitente ${remitente || "desconocido"} · no se aplicó a ninguna venta`,
+            meta: { pagoId: pago.id },
+          });
         }
 
         await prisma.emailProcesado.create({
@@ -193,7 +168,7 @@ export async function revisarCorreo(): Promise<ResultadoRevision> {
             referencia: datos?.referencia ?? null,
             pagador: datos?.pagador ?? null,
             crudo: cuerpo,
-            pagoId: null,
+            pagoId,
           },
         });
         vistos++;
@@ -214,24 +189,4 @@ export async function revisarCorreo(): Promise<ResultadoRevision> {
       /* desconectado */
     }
   }
-}
-
-async function recalcularVenta(ventaId: number): Promise<void> {
-  const venta = await prisma.venta.findUnique({ where: { id: ventaId } });
-  if (!venta) return;
-  const suma = await prisma.pago.aggregate({
-    where: { ventaId, estado: "CONFIRMADO" },
-    _sum: { monto: true },
-  });
-  const pagado = num(suma._sum.monto);
-  const total = num(venta.total);
-  const saldo = Math.max(Math.round((total - pagado) * 100) / 100, 0);
-  await prisma.venta.update({
-    where: { id: ventaId },
-    data: {
-      aCuenta: pagado,
-      saldo,
-      estado: pagado <= 0 ? "PENDIENTE" : saldo <= 0 ? "PAGADO" : "PARCIAL",
-    },
-  });
 }

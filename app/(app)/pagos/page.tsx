@@ -2,12 +2,13 @@ import Link from "next/link";
 import { Suspense } from "react";
 import type { Prisma } from "@/app/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
-import { exigirPermiso } from "@/lib/auth";
+import { exigirPermiso, getPermisos } from "@/lib/auth";
 import { isoAFecha, hoyISO, diasAtrasISO, fechaLarga } from "@/lib/dates";
 import { num, sol } from "@/lib/money";
 import { eliminarPago } from "@/lib/actions/ventas";
 import BotonEliminar from "@/components/boton-eliminar";
 import AsignarPago from "@/components/asignar-pago";
+import ConfirmarPago from "@/components/confirmar-pago";
 
 export const metadata = { title: "Pagos" };
 
@@ -15,7 +16,10 @@ const ORIGEN: Record<string, string> = {
   MANUAL: "Manual",
   IMAP: "Correo Yape",
   WEBHOOK: "Webhook",
+  CELULAR: "Celular verificador",
 };
+
+const METODOS = ["EFECTIVO", "YAPE", "PLIN", "TRANSFERENCIA", "OTRO", "TARJETA"] as const;
 
 export default function PagosPage({
   searchParams,
@@ -34,7 +38,8 @@ async function PagosPageContent({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await exigirPermiso("pagos");
+  const sesion = await exigirPermiso("pagos");
+  const puedeVerificar = (await getPermisos(sesion.rolId)).includes("verificar_pagos");
   const sp = await searchParams;
   const uno = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
 
@@ -45,11 +50,13 @@ async function PagosPageContent({
   const where: Prisma.PagoWhereInput = {
     fecha: { gte: isoAFecha(desde), lte: isoAFecha(hasta) },
   };
-  if (metodo && ["EFECTIVO", "YAPE", "TRANSFERENCIA", "OTRO", "TARJETA"].includes(metodo)) {
-    where.metodo = metodo as "EFECTIVO" | "YAPE" | "TRANSFERENCIA" | "OTRO" | "TARJETA";
+  if ((METODOS as readonly string[]).includes(metodo)) {
+    where.metodo = metodo as (typeof METODOS)[number];
   }
+  // Solo lo confirmado es dinero cobrado; lo demás se muestra aparte.
+  const whereCobrado: Prisma.PagoWhereInput = { ...where, estado: "CONFIRMADO" };
 
-  const [pagos, agg] = await Promise.all([
+  const [pagos, agg, porVerificar, sinVenta] = await Promise.all([
     prisma.pago.findMany({
       where,
       include: {
@@ -58,12 +65,18 @@ async function PagosPageContent({
       orderBy: [{ fecha: "desc" }, { id: "desc" }],
       take: 300,
     }),
-    prisma.pago.aggregate({ where, _sum: { monto: true }, _count: true }),
+    prisma.pago.aggregate({ where: whereCobrado, _sum: { monto: true }, _count: true }),
+    prisma.pago.aggregate({ where: { ...where, estado: "POR_VERIFICAR" }, _sum: { monto: true }, _count: true }),
+    prisma.pago.aggregate({
+      where: { ...where, estado: "PENDIENTE", verificadoEn: { not: null } },
+      _sum: { monto: true },
+      _count: true,
+    }),
   ]);
 
   const porMetodo = await prisma.pago.groupBy({
     by: ["metodo"],
-    where,
+    where: whereCobrado,
     _sum: { monto: true },
   });
 
@@ -80,7 +93,7 @@ async function PagosPageContent({
         <div>
           <h1 className="text-xl font-extrabold">Pagos</h1>
           <p className="text-sm text-slate-500">
-            {fechaLarga(desde)} → {fechaLarga(hasta)} · {agg._count} pago(s)
+            {fechaLarga(desde)} → {fechaLarga(hasta)} · {pagos.length} pago(s)
           </p>
         </div>
         <Link href="/ventas/nueva" className="btn btn-primary">
@@ -103,6 +116,7 @@ async function PagosPageContent({
             <option value="">Todos</option>
             <option value="EFECTIVO">Efectivo</option>
             <option value="YAPE">Yape</option>
+            <option value="PLIN">Plin</option>
             <option value="TRANSFERENCIA">Transferencia</option>
             <option value="OTRO">Otro</option>
             <option value="TARJETA">Tarjeta</option>
@@ -118,6 +132,18 @@ async function PagosPageContent({
           <span className="stat-label">Total cobrado</span>
           <span className="stat-value">{sol(num(agg._sum.monto))}</span>
         </div>
+        {porVerificar._count > 0 && (
+          <div className="card stat ring-2 ring-amber-300">
+            <span className="stat-label">⏳ Por verificar ({porVerificar._count})</span>
+            <span className="text-lg font-extrabold text-amber-700">{sol(num(porVerificar._sum.monto))}</span>
+          </div>
+        )}
+        {sinVenta._count > 0 && (
+          <div className="card stat ring-2 ring-blue-300">
+            <span className="stat-label">💰 Recibido sin venta ({sinVenta._count})</span>
+            <span className="text-lg font-extrabold text-blue-700">{sol(num(sinVenta._sum.monto))}</span>
+          </div>
+        )}
         {porMetodo.map((m) => (
           <div key={m.metodo} className="card stat">
             <span className="stat-label">{m.metodo}</span>
@@ -159,7 +185,7 @@ async function PagosPageContent({
                 <td>
                   <span
 className={
-                       p.metodo === "YAPE"
+                       p.metodo === "YAPE" || p.metodo === "PLIN"
                          ? "badge badge-amber"
                          : p.metodo === "EFECTIVO"
                            ? "badge badge-green"
@@ -175,14 +201,23 @@ className={
                 <td className="text-xs text-slate-500">{p.referencia ?? "—"}</td>
                 <td>
                   {p.estado === "CONFIRMADO" ? (
-                    <span className="badge badge-green">Aplicado</span>
+                    <span className="badge badge-green">{p.verificadoEn ? "🛡️ Verificado" : "Aplicado"}</span>
+                  ) : p.estado === "POR_VERIFICAR" ? (
+                    <span className="badge badge-amber">⏳ Por verificar</span>
+                  ) : p.verificadoEn ? (
+                    <span className="badge badge-blue">Recibido · por asignar</span>
                   ) : (
-                    <span className="badge badge-amber">Por asignar</span>
+                    <span className="badge badge-red">Sin verificar</span>
                   )}
                 </td>
                 <td className="text-right font-extrabold">{sol(num(p.monto))}</td>
                 <td className="text-right whitespace-nowrap">
-                  {p.estado !== "CONFIRMADO" && (
+                  {p.estado === "POR_VERIFICAR" && puedeVerificar && (
+                    <div className="mb-1 flex justify-end">
+                      <ConfirmarPago pagoId={p.id} monto={num(p.monto).toFixed(2)} />
+                    </div>
+                  )}
+                  {p.estado === "PENDIENTE" && (p.verificadoEn || puedeVerificar) && (
                     <div className="mb-1 flex justify-end">
                       <AsignarPago
                         pagoId={p.id}

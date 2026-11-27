@@ -227,6 +227,7 @@ export default function VentaForm({
             <select id="metodoPago" name="metodoPago" className="input py-1.5">
               <option value="EFECTIVO">Efectivo</option>
               <option value="YAPE">Yape</option>
+              <option value="PLIN">Plin</option>
               <option value="TRANSFERENCIA">Transferencia</option>
               <option value="OTRO">Otro</option>
               <option value="TARJETA">Tarjeta</option>

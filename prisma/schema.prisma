@@ -24,17 +24,20 @@ enum MetodoPago {
   TRANSFERENCIA
   OTRO
   TARJETA
+  PLIN
 }
 
 enum OrigenPago {
   MANUAL // capturado a mano
   IMAP // leído de un correo de Yape
   WEBHOOK // recibido por webhook
+  CELULAR // notificación del banco leída por el celular verificador
 }
 
 enum EstadoPago {
-  PENDIENTE // aún no asociado/validado
+  PENDIENTE // dinero recibido (aviso del banco) aún sin venta asociada
   CONFIRMADO
+  POR_VERIFICAR // declarado por el cajero (Yape/Plin/transferencia), esperando el aviso del banco
 }
 
 enum TipoNotificacion {
@@ -178,12 +181,42 @@ model Pago {
   referencia String? // código de operación / operación Yape
   pagador    String? // quién pagó (para conciliar Yape)
   nota       String?
+  // Momento en que un aviso confiable del banco respaldó este pago (null = sin respaldo).
+  verificadoEn DateTime? @map("verificado_en")
+  // Momento en que se alertó al dueño de que el pago sigue sin verificar.
+  alertadoEn   DateTime? @map("alertado_en")
+  avisos     AvisoPago[]
   createdAt  DateTime    @default(now()) @map("created_at")
 
   @@index([fecha])
   @@index([ventaId])
   @@index([referencia])
+  @@index([estado, createdAt])
   @@map("pagos")
+}
+
+// ────────────────────────────── Avisos del celular verificador ──────────────────────────────
+
+model AvisoPago {
+  id         Int      @id @default(autoincrement())
+  claveUnica String   @unique @map("clave_unica") // id que manda el celular (evita duplicados)
+  paquete    String // app Android que publicó la notificación
+  app        String? // YAPE | INTERBANK | BBVA | SCOTIABANK
+  titulo     String?
+  texto      String?
+  recibidoEn DateTime @map("recibido_en") // hora de la notificación en el celular
+  monto      Decimal? @db.Decimal(10, 2)
+  pagador    String?
+  referencia String?
+  // CONCILIADO | SIN_VENTA | IGNORADO | NO_RECONOCIDO
+  resultado  String
+  pagoId     Int?     @map("pago_id")
+  pago       Pago?    @relation(fields: [pagoId], references: [id], onDelete: SetNull)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([pagoId])
+  @@map("avisos_pago")
 }
 
 // ────────────────────────────── Inventario diario ──────────────────────────────

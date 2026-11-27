@@ -4,10 +4,16 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { notificar } from "@/lib/notify";
-import { exigirPermisoApi, exigirPermisoApiAlguno } from "@/lib/auth";
+import { exigirPermisoApi, exigirPermisoApiAlguno, getPermisos } from "@/lib/auth";
 import { isoAFecha, hoyISO } from "@/lib/dates";
 import { num, r2 } from "@/lib/money";
 import { normPhone } from "@/lib/phone";
+import {
+  declararPagoDigital,
+  esMetodoDigital,
+  montoPorVerificar,
+  recalcularVenta as recalcular,
+} from "@/lib/conciliacion";
 
 export type Resultado = { ok: boolean; error?: string; id?: number };
 
@@ -27,13 +33,13 @@ const esquemaVenta = z.object({
   regresado: z.boolean(),
   repartidorId: z.number().int().positive().nullable(),
   notas: z.string().trim().max(500),
-  metodoPago: z.enum(["EFECTIVO", "YAPE", "TRANSFERENCIA", "OTRO", "TARJETA"]),
+  metodoPago: z.enum(["EFECTIVO", "YAPE", "TRANSFERENCIA", "OTRO", "TARJETA", "PLIN"]),
 });
 
 const esquemaPago = z.object({
   ventaId: z.number().int().positive(),
   monto: z.number().positive("El monto debe ser mayor a 0"),
-  metodo: z.enum(["EFECTIVO", "YAPE", "TRANSFERENCIA", "OTRO", "TARJETA"]),
+  metodo: z.enum(["EFECTIVO", "YAPE", "TRANSFERENCIA", "OTRO", "TARJETA", "PLIN"]),
   referencia: z.string().trim().max(80),
   nota: z.string().trim().max(300),
 });
@@ -67,7 +73,8 @@ function leerVenta(fd: FormData) {
       | "YAPE"
       | "TRANSFERENCIA"
       | "OTRO"
-      | "TARJETA",
+      | "TARJETA"
+      | "PLIN",
   };
   return esquemaVenta.parse(raw);
 }
@@ -116,25 +123,6 @@ async function resolverCliente(v: {
   return null;
 }
 
-/** Recalcula a_cuenta / saldo / estado a partir de los pagos confirmados. */
-async function recalcular(ventaId: number) {
-  const venta = await prisma.venta.findUnique({ where: { id: ventaId } });
-  if (!venta) return null;
-  const suma = await prisma.pago.aggregate({
-    where: { ventaId, estado: "CONFIRMADO" },
-    _sum: { monto: true },
-  });
-  const pagado = num(suma._sum.monto);
-  const total = num(venta.total);
-  const saldo = r2(Math.max(total - pagado, 0));
-  const estado = pagado <= 0 ? "PENDIENTE" : saldo <= 0 ? "PAGADO" : "PARCIAL";
-  return prisma.venta.update({
-    where: { id: ventaId },
-    data: { aCuenta: pagado, saldo, estado },
-    include: { marca: true, repartidor: true, cliente: true },
-  });
-}
-
 export async function crearVenta(
   _prev: Resultado,
   formData: FormData,
@@ -175,7 +163,19 @@ export async function crearVenta(
     },
   });
 
-  if (datos.aCuenta > 0) {
+  let porVerificar = false;
+  if (datos.aCuenta > 0 && esMetodoDigital(datos.metodoPago)) {
+    // Yape / Plin / transferencia: no cuenta hasta que el banco lo confirme.
+    const r = await declararPagoDigital({
+      ventaId: venta.id,
+      monto: r2(datos.aCuenta),
+      metodo: datos.metodoPago,
+      referencia: null,
+      nota: "Pago inicial",
+      fecha: isoAFecha(datos.fecha),
+    });
+    porVerificar = !r.verificado;
+  } else if (datos.aCuenta > 0) {
     const recargo = datos.metodoPago === "TARJETA" ? 2 : 0;
     const montoFinal = r2(datos.aCuenta + recargo);
     const partesNota = ["Pago inicial"];
@@ -203,7 +203,10 @@ export async function crearVenta(
       final?.marca?.nombre ?? "sin marca",
       `Total S/ ${r2(datos.total).toFixed(2)}`,
       final && num(final.saldo) > 0 ? `Saldo S/ ${num(final.saldo).toFixed(2)}` : "Pagado",
-    ].join(" · "),
+      porVerificar ? `${datos.metodoPago} S/ ${r2(datos.aCuenta).toFixed(2)} por verificar` : null,
+    ]
+      .filter(Boolean)
+      .join(" · "),
     meta: { ventaId: venta.id, total: datos.total, saldo: final?.saldo },
   });
 
@@ -233,7 +236,8 @@ export async function registrarPago(
       | "YAPE"
       | "TRANSFERENCIA"
       | "OTRO"
-      | "TARJETA",
+      | "TARJETA"
+      | "PLIN",
   });
   if (!parsed.success) return { ok: false, error: "Monto o método inválido." };
 
@@ -246,15 +250,46 @@ export async function registrarPago(
   });
   if (!venta) return { ok: false, error: "Venta no encontrada." };
 
-  const saldo = num(venta.saldo);
+  // Lo ya declarado por Yape/Plin (esperando al banco) no se puede volver a cobrar.
+  const declarado = await montoPorVerificar(venta.id);
+  const saldo = r2(num(venta.saldo) - declarado);
   if (montoFinal > saldo + 0.001) {
-    return { ok: false, error: `El pago supera el saldo (S/ ${saldo.toFixed(2)}).` };
+    return {
+      ok: false,
+      error: declarado
+        ? `El pago supera el saldo (S/ ${saldo.toFixed(2)}; hay S/ ${declarado.toFixed(2)} por verificar).`
+        : `El pago supera el saldo (S/ ${saldo.toFixed(2)}).`,
+    };
   }
 
   const partesNota = [];
   if (parsed.data.nota) partesNota.push(parsed.data.nota);
   if (recargo) partesNota.push(`Recargo POS S/ ${recargo.toFixed(2)}`);
   const notaFinal = partesNota.join(" · ") || null;
+
+  if (esMetodoDigital(parsed.data.metodo)) {
+    const r = await declararPagoDigital({
+      ventaId: venta.id,
+      monto: montoFinal,
+      metodo: parsed.data.metodo,
+      referencia: parsed.data.referencia || null,
+      nota: notaFinal,
+      fecha: isoAFecha(hoyISO()),
+    });
+    if (r.verificado) await recalcular(venta.id);
+    else {
+      await notificar({
+        tipo: "YAPE",
+        titulo: `⏳ ${parsed.data.metodo} por verificar: S/ ${montoFinal.toFixed(2)}`,
+        mensaje: `${venta.clienteNombre ?? "Cliente"} · venta #${venta.id} · esperando aviso del banco`,
+        meta: { ventaId: venta.id, pagoId: r.pagoId },
+      });
+    }
+    revalidatePath("/ventas");
+    revalidatePath("/pagos");
+    revalidatePath("/dashboard");
+    return { ok: true, id: venta.id };
+  }
 
   await prisma.pago.create({
     data: {
@@ -271,23 +306,13 @@ export async function registrarPago(
 
   const final = await recalcular(venta.id);
 
-  if (parsed.data.metodo === "YAPE") {
-    await notificar({
-      tipo: "YAPE",
-      titulo: `Pago Yape: S/ ${parsed.data.monto.toFixed(2)}`,
-      mensaje: `${venta.clienteNombre ?? "Cliente"} · venta #${venta.id}${
-        parsed.data.referencia ? ` · operación ${parsed.data.referencia}` : ""
-      }`,
-      meta: { ventaId: venta.id, monto: parsed.data.monto },
-    });
-  } else {
-    await notificar({
-      tipo: "VENTA",
-      titulo: `Pago registrado: S/ ${parsed.data.monto.toFixed(2)}`,
-      mensaje: `${venta.clienteNombre ?? "Cliente"} · venta #${venta.id}`,
-      meta: { ventaId: venta.id },
-    });
-  }
+  // Yape/Plin/transferencia ya salieron arriba (quedan por verificar).
+  await notificar({
+    tipo: "VENTA",
+    titulo: `Pago registrado: S/ ${parsed.data.monto.toFixed(2)}`,
+    mensaje: `${venta.clienteNombre ?? "Cliente"} · venta #${venta.id}`,
+    meta: { ventaId: venta.id },
+  });
 
   if (final?.estado === "PAGADO") {
     await notificar({
@@ -329,9 +354,13 @@ export async function alternarRegresado(id: number): Promise<Resultado> {
 }
 
 export async function eliminarPago(id: number): Promise<Resultado> {
-  await exigirPermisoApiAlguno("pagos", "ventas");
+  const sesion = await exigirPermisoApiAlguno("pagos", "ventas");
   const pago = await prisma.pago.findUnique({ where: { id } });
   if (!pago) return { ok: false, error: "Pago no encontrado." };
+  // Un pago respaldado por el banco es dinero real: no lo borra cualquiera.
+  if (pago.verificadoEn && !(await getPermisos(sesion.rolId)).includes("verificar_pagos")) {
+    return { ok: false, error: "Ese pago lo confirmó el banco: solo el administrador puede eliminarlo." };
+  }
   await prisma.pago.delete({ where: { id } });
   if (pago.ventaId) await recalcular(pago.ventaId);
   revalidatePath("/ventas");
@@ -344,7 +373,7 @@ export async function asignarPago(
   _prev: Resultado,
   formData: FormData,
 ): Promise<Resultado> {
-  await exigirPermisoApiAlguno("pagos", "ventas");
+  const sesion = await exigirPermisoApiAlguno("pagos", "ventas");
 
   const pagoId = Number(formData.get("pagoId"));
   const ventaId = Number(formData.get("ventaId"));
@@ -360,13 +389,26 @@ export async function asignarPago(
   if (!venta) return { ok: false, error: "Venta no encontrada." };
   if (pago.estado === "CONFIRMADO") return { ok: false, error: "Ese pago ya está aplicado." };
   if (pago.ventaId) return { ok: false, error: "Ese pago ya está asignado a una venta." };
+  if (!pago.verificadoEn && !(await getPermisos(sesion.rolId)).includes("verificar_pagos")) {
+    return { ok: false, error: "Ese aviso no está respaldado por el banco: solo el administrador puede aplicarlo." };
+  }
+
+  // Si el cajero ya había declarado ese monto en la venta, este aviso lo respalda:
+  // se quita la declaración para no contar el pago dos veces.
+  const declarado = await prisma.pago.findFirst({
+    where: { ventaId, estado: "POR_VERIFICAR", monto: pago.monto },
+    orderBy: { createdAt: "asc" },
+  });
+  if (declarado) await prisma.pago.delete({ where: { id: declarado.id } });
 
   await prisma.pago.update({
     where: { id: pagoId },
     data: {
       ventaId,
       estado: "CONFIRMADO",
-      nota: pago.nota ? `${pago.nota} · Asignado manualmente` : "Asignado manualmente",
+      nota: [pago.nota, "Asignado manualmente", declarado ? "reemplaza la declaración del cajero" : null]
+        .filter(Boolean)
+        .join(" · "),
     },
   });
 
@@ -379,6 +421,39 @@ export async function asignarPago(
       final && num(final.saldo) > 0 ? ` · saldo S/ ${num(final.saldo).toFixed(2)}` : " · saldada"
     }`,
     meta: { pagoId, ventaId },
+  });
+
+  revalidatePath("/pagos");
+  revalidatePath("/ventas");
+  revalidatePath("/dashboard");
+  return { ok: true, id: pagoId };
+}
+
+/**
+ * Confirma a mano un pago declarado que el banco no avisó (por ejemplo, el
+ * celular verificador estuvo apagado). Solo con permiso "verificar_pagos".
+ */
+export async function confirmarPagoManual(pagoId: number): Promise<Resultado> {
+  const sesion = await exigirPermisoApi("verificar_pagos");
+  const pago = await prisma.pago.findUnique({ where: { id: pagoId } });
+  if (!pago) return { ok: false, error: "Pago no encontrado." };
+  if (pago.estado !== "POR_VERIFICAR") return { ok: false, error: "Ese pago no está por verificar." };
+
+  const { count } = await prisma.pago.updateMany({
+    where: { id: pagoId, estado: "POR_VERIFICAR" },
+    data: {
+      estado: "CONFIRMADO",
+      nota: [pago.nota, `Confirmado manualmente por ${sesion.nombre}`].filter(Boolean).join(" · "),
+    },
+  });
+  if (count !== 1) return { ok: false, error: "El pago cambió mientras tanto; recarga la página." };
+  if (pago.ventaId) await recalcular(pago.ventaId);
+
+  await notificar({
+    tipo: "INFO",
+    titulo: `Pago confirmado sin aviso del banco: S/ ${num(pago.monto).toFixed(2)}`,
+    mensaje: `Venta #${pago.ventaId ?? "—"} · ${pago.metodo} · por ${sesion.nombre}`,
+    meta: { pagoId, ventaId: pago.ventaId },
   });
 
   revalidatePath("/pagos");
