@@ -3,7 +3,7 @@ import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import { prisma } from "./prisma";
 import { notificar } from "./notify";
-import { parsearCorreoYape } from "./parser-avisos";
+import { parsearCorreo } from "./parser-avisos";
 import { registrarEvidencia } from "./conciliacion";
 import { hoyISO, isoAFecha } from "./dates";
 
@@ -20,7 +20,7 @@ async function configuracion(): Promise<Record<string, string>> {
   return Object.fromEntries(filas.map((f) => [f.clave, f.valor ?? ""]));
 }
 
-/** Dominios de remitente aceptados como avisos reales de Yape. */
+/** Dominios de remitente aceptados como avisos reales de Yape / bancos. */
 function dominiosConfiables(valor: string | undefined): string[] {
   return (valor ?? "")
     .split(/[\s,;]+/)
@@ -116,7 +116,7 @@ export async function revisarCorreo(): Promise<ResultadoRevision> {
           .join(" ")
           .trim();
         const plano = `${asunto} ${extraido || (fuente ? fuente.toString("utf8") : "")}`;
-        const datos = parsearCorreoYape(plano);
+        const datos = parsearCorreo(`${remitente} ${asunto}`, extraido || (fuente ? fuente.toString("utf8") : ""));
         const cuerpo = plano.replace(/\s+/g, " ").trim().slice(0, 1500);
         const authResults =
           email?.headerLines.find((h) => h.key === "authentication-results")?.line ?? null;
@@ -124,9 +124,10 @@ export async function revisarCorreo(): Promise<ResultadoRevision> {
 
         if (datos && remitenteVerificado(remitente, authResults, permitidos)) {
           const r = await registrarEvidencia({
+            app: datos.app,
             monto: datos.monto,
-            metodo: "YAPE",
-            etiqueta: "Correo Yape",
+            metodo: datos.metodo,
+            etiqueta: `Correo ${datos.etiqueta}`,
             pagador: datos.pagador,
             referencia: datos.referencia,
             recibidoEn: email?.date ?? new Date(),
@@ -139,7 +140,7 @@ export async function revisarCorreo(): Promise<ResultadoRevision> {
             data: {
               fecha: isoAFecha(hoyISO()),
               monto: datos.monto,
-              metodo: "YAPE",
+              metodo: datos.metodo,
               origen: "IMAP",
               estado: "PENDIENTE",
               referencia: datos.referencia,
@@ -152,7 +153,7 @@ export async function revisarCorreo(): Promise<ResultadoRevision> {
           pagoId = pago.id;
           await notificar({
             tipo: "ALERTA",
-            titulo: `Correo de Yape sin verificar: S/ ${datos.monto.toFixed(2)}`,
+            titulo: `Correo de ${datos.etiqueta} sin verificar: S/ ${datos.monto.toFixed(2)}`,
             mensaje: `Remitente ${remitente || "desconocido"} · no se aplicó a ninguna venta`,
             meta: { pagoId: pago.id },
           });

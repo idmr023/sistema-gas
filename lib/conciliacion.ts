@@ -3,7 +3,7 @@ import { prisma } from "./prisma";
 import { notificar } from "./notify";
 import { num, r2, sol } from "./money";
 import { hoyISO, isoAFecha } from "./dates";
-import type { MetodoDigital } from "./parser-avisos";
+import { detectarBanco, type AppBanco, type MetodoDigital } from "./parser-avisos";
 
 /**
  * Verificación de pagos digitales (Yape, Plin, transferencia).
@@ -77,6 +77,7 @@ function unirNota(nota: string | null, extra: string): string {
 }
 
 export type Evidencia = {
+  app: AppBanco | null; // banco / app que avisó: empareja celular ↔ correo de la misma cuenta
   monto: number;
   metodo: MetodoDigital;
   etiqueta: string; // "Yape", "Plin · Interbank", "Correo Yape"
@@ -86,18 +87,19 @@ export type Evidencia = {
   origen: "CELULAR" | "IMAP";
 };
 
-/** Margen entre el aviso del celular y el correo del mismo Yape. */
+/** Margen entre el aviso del celular y el correo de la misma operación. */
 const VENTANA_GEMELO_MS = 15 * 60 * 1000;
 
 /**
  * Pago ya respaldado por el OTRO canal (celular ↔ correo) que corresponde a
- * esta misma operación de Yape. Cada pago se empareja con un solo aviso de
- * cada canal: dos Yapes reales del mismo monto siguen contando como dos.
+ * esta misma operación (mismo banco/app, mismo monto, ±15 min). Cada pago se
+ * empareja con un solo aviso de cada canal: dos pagos reales del mismo monto
+ * siguen contando como dos.
  */
 async function buscarGemelo(
   e: Evidencia,
 ): Promise<{ id: number; ventaId: number | null; referencia: string | null } | null> {
-  if (e.metodo !== "YAPE") return null; // solo Yape llega por los dos canales
+  if (!e.app) return null; // sin saber el banco no se puede afirmar que es la misma operación
   const t = e.recibidoEn.getTime();
   const desde = new Date(t - VENTANA_GEMELO_MS);
   const hasta = new Date(t + VENTANA_GEMELO_MS);
@@ -107,7 +109,7 @@ async function buscarGemelo(
   let reclamados: Set<number>;
   if (e.origen === "IMAP") {
     const avisos = await prisma.avisoPago.findMany({
-      where: { app: "YAPE", monto: e.monto, recibidoEn: { gte: desde, lte: hasta }, pagoId: { not: null } },
+      where: { app: e.app, monto: e.monto, recibidoEn: { gte: desde, lte: hasta }, pagoId: { not: null } },
       orderBy: { recibidoEn: "asc" },
       select: { pagoId: true, pagador: true },
     });
@@ -121,9 +123,13 @@ async function buscarGemelo(
     const correos = await prisma.emailProcesado.findMany({
       where: { monto: e.monto, createdAt: { gte: desde, lte: hasta }, pagoId: { not: null } },
       orderBy: { createdAt: "asc" },
-      select: { pagoId: true, pagador: true },
+      select: { pagoId: true, pagador: true, remitente: true, asunto: true, crudo: true },
     });
-    for (const c of correos) otros.set(c.pagoId!, c.pagador);
+    for (const c of correos) {
+      // Mismo criterio que al leer el correo: remitente/asunto primero, cuerpo después.
+      const banco = detectarBanco(`${c.remitente ?? ""} ${c.asunto ?? ""}`) ?? detectarBanco(c.crudo ?? "");
+      if (banco?.app === e.app) otros.set(c.pagoId!, c.pagador);
+    }
     const ya = await prisma.avisoPago.findMany({
       where: { pagoId: { in: [...otros.keys()] } },
       select: { pagoId: true },
@@ -172,7 +178,7 @@ export async function registrarEvidencia(e: Evidencia): Promise<ResultadoEvidenc
     if (previo) return { resultado: "DUPLICADO", pagoId: previo.id, ventaId: previo.ventaId };
   }
 
-  // El mismo Yape llega por correo Y por el celular: se empareja 1 a 1 antes de
+  // La misma operación llega por correo Y por el celular: se empareja 1 a 1 antes de
   // buscar declaraciones, o confirmaría una segunda venta del mismo monto.
   const gemelo = await buscarGemelo(e);
   if (gemelo) {

@@ -51,4 +51,6 @@ flutter {
 dependencies {
     // Envíos en segundo plano con reintentos que sobreviven a cierres y reinicios.
     implementation("androidx.work:work-runtime:2.10.1")
+    // NotificationCompat para el aviso "✅ Pago confirmado".
+    implementation("androidx.core:core:1.13.1")
 }

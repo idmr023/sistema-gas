@@ -7,7 +7,7 @@
  * reconoce se guarda crudo en `avisos_pago` para poder ajustarlas.
  */
 
-export type AppBanco = "YAPE" | "INTERBANK" | "BBVA" | "SCOTIABANK";
+export type AppBanco = "YAPE" | "INTERBANK" | "BBVA" | "SCOTIABANK" | "BCP";
 export type MetodoDigital = "YAPE" | "PLIN" | "TRANSFERENCIA";
 
 /** Apps Android cuyas notificaciones se aceptan como evidencia de pago. */
@@ -54,14 +54,15 @@ const ENTRADA =
 const MONTO = /(?:S\/\.?|PEN|soles?)\s*(\d+(?:[.,]\d+)*)/i;
 
 // La continuación no debe tragarse lo que sigue al nombre: "ANA GOMEZ. N° de operación".
-const NO_NOMBRE_SIGUE = String.raw`(?!N[°º]|Nro\b|Op\b|Operaci|C[oó]d|Ref\b|Monto\b|Fecha\b|Hora\b)`;
+// Tampoco el inicio de la frase siguiente: "CARLOS RUIZ. Te recordamos…".
+const NO_NOMBRE_SIGUE = String.raw`(?!N[°º]|Nro\b|Op\b|Operaci|C[oó]d|Ref\b|Monto\b|Fecha\b|Hora\b|Te\b|Tu\b|Si\b|Gracias|Recuerda|Puedes|Para\b|El\b|La\b|Este\b|Esta\b)`;
 const NOMBRE = String.raw`[A-ZÁÉÍÓÚÑ][\p{L}.'*-]+(?:\s+${NO_NOMBRE_SIGUE}[A-ZÁÉÍÓÚÑ*][\p{L}.'*-]*){0,4}`;
 const PAGADOR_ANTES = new RegExp(
   String.raw`(${NOMBRE})\s+te\s+(?:envi|yape|pline|plin|transfir|deposit|pag)`,
   "u",
 );
 const PAGADOR_DESPUES = new RegExp(String.raw`(?:\bde|\bdesde|\bpor)\s+(${NOMBRE})`, "u");
-const NO_ES_NOMBRE = /^(yape|plin|interbank|bbva|scotiabank|tu|su|un|una|s\/|pen|soles?|cuenta)\b/i;
+const NO_ES_NOMBRE = /^(yape|plin|interbank|bbva|scotiabank|bcp|tu|su|un|una|s\/|pen|soles?|cuenta)\b/i;
 
 const REFERENCIA =
   /(?:n[°º.]?\s*(?:de\s+)?operaci[oó]n|c[oó]d(?:igo)?\.?\s+de\s+operaci[oó]n|operaci[oó]n(?:\s+n[°º.]?)?)\s*[:#]?\s*(\d{4,})/i;
@@ -121,15 +122,70 @@ export function parsearAviso(paquete: string, titulo: string | null, texto: stri
   };
 }
 
-/** Lee un correo de aviso de Yape (formato libre). */
-export function parsearCorreoYape(texto: string): { monto: number; pagador: string | null; referencia: string | null } | null {
-  const plano = limpiar(texto);
-  if (!/yape/i.test(plano)) return null;
-  if (SALIDA.test(plano) && !ENTRADA.test(plano)) return null;
-  const m = plano.match(MONTO) || plano.match(/(?:monto|pag[oó])\s*[: ]\s*([\d.,]+)/i);
+/** Banco / app al que se refiere un texto (remitente, asunto o cuerpo de un correo). */
+const BANCOS: [AppBanco, RegExp, string][] = [
+  ["YAPE", /\byape\b/i, "Yape"],
+  ["INTERBANK", /\binterbank\b/i, "Interbank"],
+  ["BBVA", /\bbbva\b/i, "BBVA"],
+  ["SCOTIABANK", /\bscotiabank\b/i, "Scotiabank"],
+  // Sin \b inicial: el remitente del BCP es "…@notificacionesbcp.com.pe".
+  ["BCP", /bcp\b|banco\s+de\s+cr[eé]dito/i, "BCP"],
+];
+
+export function detectarBanco(texto: string): { app: AppBanco; etiqueta: string } | null {
+  for (const [app, re, etiqueta] of BANCOS) if (re.test(texto)) return { app, etiqueta };
+  return null;
+}
+
+export type CorreoLeido = {
+  app: AppBanco;
+  etiqueta: string; // "Yape", "Plin · Interbank", "Transferencia · BBVA"
+  metodo: MetodoDigital;
+  monto: number;
+  pagador: string | null;
+  referencia: string | null;
+};
+
+/**
+ * Lee un correo de aviso de pago recibido (Yape, Plin o transferencia).
+ * El banco se toma del remitente/asunto (`cabecera`); el cuerpo solo si
+ * ahí no se nota (un correo del BCP puede nombrar a Yape en el pie).
+ * Devuelve null si no es un cobro.
+ */
+export function parsearCorreo(cabecera: string, cuerpo: string): CorreoLeido | null {
+  const plano = limpiar(`${cabecera} ${cuerpo}`);
+  const banco = detectarBanco(cabecera) ?? detectarBanco(cuerpo);
+  if (!banco) return null;
+
+  if (banco.app === "YAPE") {
+    // Los correos de Yape a veces mezclan "yapeaste" en el pie: basta con que diga que entró.
+    if (SALIDA.test(plano) && !ENTRADA.test(plano)) return null;
+  } else if (!ENTRADA.test(plano) || SALIDA.test(plano)) {
+    // Bancos: las constancias de transferencias ENVIADAS también llegan por correo.
+    return null;
+  }
+
+  const m = plano.match(MONTO) || plano.match(/(?:monto|importe|pag[oó])\s*[: ]\s*([\d.,]+)/i);
   const monto = m ? aMonto(m[1]) : 0;
   if (!monto) return null;
+
+  let metodo: MetodoDigital;
+  let etiqueta: string;
+  if (banco.app === "YAPE") {
+    metodo = "YAPE";
+    etiqueta = "Yape";
+  } else if (/plin/i.test(plano)) {
+    metodo = "PLIN";
+    etiqueta = `Plin · ${banco.etiqueta}`;
+  } else {
+    metodo = "TRANSFERENCIA";
+    etiqueta = `Transferencia · ${banco.etiqueta}`;
+  }
+
   return {
+    app: banco.app,
+    etiqueta,
+    metodo,
     monto,
     pagador: extraerPagador(plano),
     referencia: plano.match(REFERENCIA)?.[1] ?? null,

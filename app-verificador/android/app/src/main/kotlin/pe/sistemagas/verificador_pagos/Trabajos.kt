@@ -49,6 +49,8 @@ class EnvioWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) 
                 is Servidor.Respuesta.Ok -> {
                     Almacen.marcarContacto(ctx)
                     Almacen.quitar(ctx, aviso.optString("id"), r.json.optString("resultado", "ENVIADO"))
+                    // Un reenvío del mismo aviso vuelve con duplicado=true: no se notifica dos veces.
+                    if (!r.json.optBoolean("duplicado")) Alertas.resultado(ctx, aviso.optString("id"), r.json)
                 }
                 is Servidor.Respuesta.Rechazado -> {
                     Almacen.quitar(ctx, aviso.optString("id"), "RECHAZADO (${r.codigo})")

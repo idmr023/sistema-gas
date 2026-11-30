@@ -30,6 +30,11 @@ export type ResultadoAviso = {
   resultado: string;
   duplicado?: boolean;
   motivo?: string;
+  // Para la notificación en el celular ("✅ Pago confirmado S/ 25.00 · Venta #12").
+  monto?: number;
+  ventaId?: number | null;
+  pagador?: string | null;
+  etiqueta?: string;
 };
 
 /** Guarda y procesa una notificación reenviada por el celular verificador. */
@@ -68,6 +73,7 @@ export async function procesarAviso(a: AvisoEntrante): Promise<ResultadoAviso> {
 
   try {
     const r = await registrarEvidencia({
+      app: leido.app,
       monto: leido.monto,
       metodo: leido.metodo,
       etiqueta: leido.etiqueta,
@@ -80,7 +86,13 @@ export async function procesarAviso(a: AvisoEntrante): Promise<ResultadoAviso> {
       where: { id: avisoId },
       data: { resultado: r.resultado, pagoId: r.pagoId },
     });
-    return { resultado: r.resultado };
+    return {
+      resultado: r.resultado,
+      monto: leido.monto,
+      ventaId: r.ventaId,
+      pagador: leido.pagador,
+      etiqueta: leido.etiqueta,
+    };
   } catch (e) {
     // Se libera la clave para que el celular reintente.
     await prisma.avisoPago.delete({ where: { id: avisoId } }).catch(() => {});
