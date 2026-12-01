@@ -17,7 +17,8 @@ object Servidor {
         /** El servidor rechazó los datos: reintentar no ayuda. */
         data class Rechazado(val codigo: Int) : Respuesta()
         /** Sin red, servidor dormido o error 5xx: se reintenta más tarde. */
-        data class Reintentar(val motivo: String) : Respuesta()
+        /** `delAviso`: el fallo es de este aviso (5xx), no de la red; los siguientes pueden intentarse. */
+        data class Reintentar(val motivo: String, val delAviso: Boolean = false) : Respuesta()
     }
 
     fun enviar(ctx: Context, cuerpo: JSONObject): Respuesta {
@@ -47,7 +48,7 @@ object Servidor {
                 codigo in 200..299 -> Respuesta.Ok(try { JSONObject(texto) } catch (_: Exception) { JSONObject() })
                 codigo == 401 -> Respuesta.TokenInvalido
                 codigo in 400..499 -> Respuesta.Rechazado(codigo)
-                else -> Respuesta.Reintentar("Error del servidor ($codigo)")
+                else -> Respuesta.Reintentar("Error del servidor ($codigo)", delAviso = true)
             }
         } catch (e: IOException) {
             Respuesta.Reintentar("Sin conexión: ${e.message ?: e.javaClass.simpleName}")

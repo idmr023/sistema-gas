@@ -25,7 +25,7 @@ class MainActivity : FlutterActivity() {
                     "guardar" -> {
                         Almacen.guardarConfig(ctx, call.argument<String>("url").orEmpty(), call.argument<String>("token"))
                         Programador.asegurarLatido(ctx)
-                        Programador.enviarAhora(ctx)
+                        Programador.enviarForzado(ctx)
                         result.success(true)
                     }
                     "probar" -> thread {
