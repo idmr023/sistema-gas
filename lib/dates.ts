@@ -25,6 +25,18 @@ function isoEnZona(d: Date): string {
   const get = (tipo: string) => partes.find((p) => p.type === tipo)?.value ?? "";
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
+/** Hora actual 'HH:MM' (24 h) en la zona horaria del negocio. */
+export function horaActualHHMM(): string {
+  const partes = new Intl.DateTimeFormat("en-GB", {
+    timeZone: zonaNegocio(),
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date());
+  const get = (tipo: string) => partes.find((p) => p.type === tipo)?.value ?? "00";
+  return `${get("hour")}:${get("minute")}`;
+}
+
 /** Fecha de hoy (según la zona horaria del negocio). */
 export function hoyISO(): string {
   return isoEnZona(new Date());

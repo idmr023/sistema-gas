@@ -27,6 +27,7 @@ export type AvisoLeido =
       monto: number;
       pagador: string | null;
       referencia: string | null;
+      codigo: string | null; // código de seguridad de Yape (3 dígitos)
     }
   | { reconocido: false; app: AppBanco | null; motivo: string };
 
@@ -67,6 +68,14 @@ const NO_ES_NOMBRE = /^(yape|plin|interbank|bbva|scotiabank|bcp|tu|su|un|una|s\/
 const REFERENCIA =
   /(?:n[°º.]?\s*(?:de\s+)?operaci[oó]n|c[oó]d(?:igo)?\.?\s+de\s+operaci[oó]n|operaci[oó]n(?:\s+n[°º.]?)?)\s*[:#]?\s*(\d{4,})/i;
 
+// "El cód. de seguridad es: 431" (Yape). Lo ve también el pagador en su pantalla.
+const CODIGO_SEGURIDAD = /c[oó]d(?:igo)?\.?\s+de\s+seguridad(?:\s+es)?\s*[:#]?\s*(\d{3})(?!\d)/i;
+
+/** Código de seguridad de Yape, si el texto lo trae. */
+export function extraerCodigo(plano: string): string | null {
+  return plano.match(CODIGO_SEGURIDAD)?.[1] ?? null;
+}
+
 function limpiar(t: string): string {
   return t.replace(/\s+/g, " ").trim();
 }
@@ -77,7 +86,7 @@ export function extraerPagador(plano: string): string | null {
     const m = plano.match(re);
     // "Plin. ROSA DIAZ te plineó…": quita el nombre de la app pegado delante.
     const nombre = m?.[1]
-      ?.replace(/^(?:(?:yape|plin|interbank|bbva|scotiabank|constancia|confirmaci[oó]n|notificaci[oó]n)[!.:]?\s+)+/i, "")
+      ?.replace(/^(?:(?:yape|plin|interbank|bbva|scotiabank|constancia|confirmaci[oó]n|notificaci[oó]n|pago)[!.:]?\s+)+/i, "")
       .replace(/(\p{L}{3,})\.$/u, "$1") // punto de fin de frase, no de inicial ("Quispe R.")
       .trim();
     if (nombre && !NO_ES_NOMBRE.test(nombre)) return nombre;
@@ -119,6 +128,7 @@ export function parsearAviso(paquete: string, titulo: string | null, texto: stri
     monto,
     pagador: extraerPagador(plano),
     referencia: plano.match(REFERENCIA)?.[1] ?? null,
+    codigo: extraerCodigo(plano),
   };
 }
 
@@ -144,6 +154,7 @@ export type CorreoLeido = {
   monto: number;
   pagador: string | null;
   referencia: string | null;
+  codigo: string | null;
 };
 
 /**
@@ -189,5 +200,6 @@ export function parsearCorreo(cabecera: string, cuerpo: string): CorreoLeido | n
     monto,
     pagador: extraerPagador(plano),
     referencia: plano.match(REFERENCIA)?.[1] ?? null,
+    codigo: extraerCodigo(plano),
   };
 }

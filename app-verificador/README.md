@@ -10,6 +10,9 @@ Lee las notificaciones de las apps del banco en un celular del negocio y las ree
 3. El sistema busca un pago por verificar con **el mismo monto**, declarado hasta 3 h antes o después del aviso. Si lo encuentra, lo confirma y la venta pasa a **PAGADO**.
 4. Si el aviso llega antes que el registro del cajero, queda como **dinero recibido sin venta**. Se aplica solo cuando el cajero registra la venta.
 5. Si a los 15 min (configurable) no llegó el aviso, el sistema **alerta al dueño**. También alerta si el celular deja de reportarse por más de 35 min.
+6. **Código de seguridad de Yape.** El cajero puede anotar los 3 dígitos que muestra el Yape del cliente. Si el aviso del banco trae otro código, ese aviso no confirma el pago: es otra operación o una captura que no corresponde. Con el mismo código, ese pago tiene prioridad sobre otros del mismo monto.
+7. **Leer foto.** En el cobro, el botón 📷 lee la foto del comprobante con Claude y llena monto, código y N° de operación. La foto no confirma nada: solo ahorra tipeo. Requiere `ANTHROPIC_API_KEY` en el servidor.
+8. **Resumen diario.** A la hora configurada (21:00 por defecto) llega el cuadre del día: pagos que cuadran, declarados sin aviso del banco y dinero que llegó sin venta.
 
 Una captura de pantalla falsa no sirve de nada: la confirmación solo sale de la cuenta del dueño. La app filtra por el nombre de paquete de cada app del banco, y otra app no puede publicar notificaciones con ese paquete.
 

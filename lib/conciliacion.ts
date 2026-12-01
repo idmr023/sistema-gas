@@ -2,7 +2,7 @@ import "server-only";
 import { prisma } from "./prisma";
 import { notificar } from "./notify";
 import { num, r2, sol } from "./money";
-import { hoyISO, isoAFecha } from "./dates";
+import { horaActualHHMM, hoyISO, isoAFecha } from "./dates";
 import { detectarBanco, type AppBanco, type MetodoDigital } from "./parser-avisos";
 
 /**
@@ -72,6 +72,15 @@ function nombreCoincide(pagador: string | null, cliente: string | null): boolean
   return false;
 }
 
+/**
+ * Código de seguridad de Yape: si los dos lados lo tienen, deben coincidir.
+ * Devuelve 2 si coinciden, 1 si falta en alguno, 0 si son distintos.
+ */
+function puntajeCodigo(a: string | null | undefined, b: string | null | undefined): 0 | 1 | 2 {
+  if (!a || !b) return 1;
+  return a === b ? 2 : 0;
+}
+
 function unirNota(nota: string | null, extra: string): string {
   return nota ? `${nota} · ${extra}` : extra;
 }
@@ -83,6 +92,7 @@ export type Evidencia = {
   etiqueta: string; // "Yape", "Plin · Interbank", "Correo Yape"
   pagador: string | null;
   referencia: string | null;
+  codigo: string | null; // código de seguridad de Yape
   recibidoEn: Date;
   origen: "CELULAR" | "IMAP";
 };
@@ -200,14 +210,19 @@ export async function registrarEvidencia(e: Evidencia): Promise<ResultadoEvidenc
     orderBy: { createdAt: "asc" },
   });
 
-  // Primero los que coinciden por nombre; luego el más antiguo.
-  candidatos.sort(
+  // Un código de seguridad distinto descarta al candidato: es otra operación
+  // (o una captura que no corresponde a este pago).
+  const compatibles = candidatos.filter((c) => puntajeCodigo(e.codigo, c.codigoSeguridad) > 0);
+
+  // Primero el mismo código; luego los que coinciden por nombre; luego el más antiguo.
+  compatibles.sort(
     (a, b) =>
+      puntajeCodigo(e.codigo, b.codigoSeguridad) - puntajeCodigo(e.codigo, a.codigoSeguridad) ||
       Number(nombreCoincide(e.pagador, b.venta?.clienteNombre ?? null)) -
-      Number(nombreCoincide(e.pagador, a.venta?.clienteNombre ?? null)),
+        Number(nombreCoincide(e.pagador, a.venta?.clienteNombre ?? null)),
   );
 
-  for (const c of candidatos) {
+  for (const c of compatibles) {
     // Reclamo atómico: si otro aviso simultáneo lo tomó, se pasa al siguiente.
     const { count } = await prisma.pago.updateMany({
       where: { id: c.id, estado: "POR_VERIFICAR" },
@@ -215,6 +230,7 @@ export async function registrarEvidencia(e: Evidencia): Promise<ResultadoEvidenc
         estado: "CONFIRMADO",
         verificadoEn: new Date(),
         referencia: c.referencia ?? e.referencia,
+        codigoSeguridad: c.codigoSeguridad ?? e.codigo,
         pagador: e.pagador ?? c.pagador,
         nota: unirNota(c.nota, `Verificado con aviso de ${e.etiqueta}`),
       },
@@ -246,6 +262,7 @@ export async function registrarEvidencia(e: Evidencia): Promise<ResultadoEvidenc
       estado: "PENDIENTE",
       verificadoEn: new Date(),
       referencia: e.referencia,
+      codigoSeguridad: e.codigo,
       pagador: e.pagador,
       nota: `Recibido por ${e.etiqueta} · sin venta asociada`,
     },
@@ -269,6 +286,7 @@ export async function declararPagoDigital(d: {
   monto: number;
   metodo: MetodoDigital;
   referencia: string | null;
+  codigo?: string | null; // código de seguridad que el cajero leyó en el Yape del cliente
   nota: string | null;
   fecha: Date;
 }): Promise<{ verificado: boolean; pagoId: number }> {
@@ -285,14 +303,18 @@ export async function declararPagoDigital(d: {
     orderBy: { createdAt: "asc" },
     take: 5,
   });
+  const compatibles = libres
+    .filter((l) => puntajeCodigo(d.codigo, l.codigoSeguridad) > 0)
+    .sort((a, b) => puntajeCodigo(d.codigo, b.codigoSeguridad) - puntajeCodigo(d.codigo, a.codigoSeguridad));
 
-  for (const libre of libres) {
+  for (const libre of compatibles) {
     const { count } = await prisma.pago.updateMany({
       where: { id: libre.id, estado: "PENDIENTE", ventaId: null },
       data: {
         ventaId: d.ventaId,
         estado: "CONFIRMADO",
         referencia: libre.referencia ?? d.referencia,
+        codigoSeguridad: libre.codigoSeguridad ?? d.codigo ?? null,
         nota: unirNota(libre.nota, `Declarado por el cajero como ${d.metodo}`),
       },
     });
@@ -316,6 +338,7 @@ export async function declararPagoDigital(d: {
       origen: "MANUAL",
       estado: "POR_VERIFICAR",
       referencia: d.referencia,
+      codigoSeguridad: d.codigo ?? null,
       nota: unirNota(d.nota, "Esperando aviso del banco"),
     },
   });
@@ -383,4 +406,79 @@ export async function registrarContactoCelular(): Promise<void> {
     await setCfg("notificador_alerta_enviada", "0");
     await notificar({ tipo: "INFO", titulo: "📱 Celular verificador reconectado" });
   }
+}
+
+/**
+ * Resumen diario del cuadre de pagos digitales (Yape, Plin, transferencia):
+ * lo verificado, lo declarado que el banco nunca avisó y el dinero que llegó
+ * sin venta. Se envía una vez al día a la hora `resumen_hora`: sin configurar
+ * = 21:00; guardado vacío = nunca.
+ */
+export async function enviarResumenDiario(): Promise<void> {
+  const fila = await prisma.config.findUnique({ where: { clave: "resumen_hora" } });
+  const hora = fila ? (fila.valor ?? "") : "21:00";
+  if (!/^\d{2}:\d{2}$/.test(hora) || horaActualHHMM() < hora) return;
+
+  // Reclamo atómico del día: con varias instancias solo una envía el resumen.
+  const hoy = hoyISO();
+  await prisma.config.upsert({
+    where: { clave: "resumen_ultimo_dia" },
+    update: {},
+    create: { clave: "resumen_ultimo_dia", valor: "" },
+  });
+  const { count } = await prisma.config.updateMany({
+    where: { clave: "resumen_ultimo_dia", NOT: { valor: hoy } },
+    data: { valor: hoy },
+  });
+  if (count !== 1) return;
+
+  const pagos = await prisma.pago.findMany({
+    where: { fecha: isoAFecha(hoy), metodo: { in: [...METODOS_DIGITALES] } },
+    include: { venta: { select: { id: true, clienteNombre: true } } },
+    orderBy: { createdAt: "asc" },
+  });
+  if (!pagos.length) return;
+
+  const suma = (xs: typeof pagos) => r2(xs.reduce((s, p) => s + num(p.monto), 0));
+  const hhmm = (d: Date) =>
+    new Intl.DateTimeFormat("es-PE", {
+      timeZone: process.env.ZONA_HORARIA?.trim() || "America/Lima",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(d);
+  const detalle = (xs: typeof pagos) =>
+    xs
+      .slice(0, 8)
+      .map(
+        (p) =>
+          `  · ${sol(num(p.monto))} ${hhmm(p.createdAt)}` +
+          (p.ventaId ? ` · venta #${p.ventaId}` : "") +
+          (p.venta?.clienteNombre ?? p.pagador ? ` · ${p.venta?.clienteNombre ?? p.pagador}` : ""),
+      )
+      .join("\n") + (xs.length > 8 ? `\n  · … y ${xs.length - 8} más` : "");
+
+  const verificados = pagos.filter((p) => p.estado === "CONFIRMADO" && p.verificadoEn);
+  const sinAviso = pagos.filter((p) => p.estado === "CONFIRMADO" && !p.verificadoEn);
+  const porVerificar = pagos.filter((p) => p.estado === "POR_VERIFICAR");
+  const sinVenta = pagos.filter((p) => p.estado === "PENDIENTE" && !p.ventaId);
+
+  const lineas = [`✅ Cuadran: ${verificados.length} · ${sol(suma(verificados))}`];
+  if (porVerificar.length) {
+    lineas.push(`⚠️ Declarados sin aviso del banco: ${porVerificar.length} · ${sol(suma(porVerificar))}`, detalle(porVerificar));
+  }
+  if (sinVenta.length) {
+    lineas.push(`💰 Llegaron sin venta registrada: ${sinVenta.length} · ${sol(suma(sinVenta))}`, detalle(sinVenta));
+  }
+  if (sinAviso.length) {
+    lineas.push(`✋ Confirmados a mano (sin aviso del banco): ${sinAviso.length} · ${sol(suma(sinAviso))}`);
+  }
+  const todoCuadra = !porVerificar.length && !sinVenta.length;
+
+  await notificar({
+    tipo: todoCuadra ? "INFO" : "ALERTA",
+    titulo: todoCuadra ? `📊 Cuadre de pagos ${hoy}: todo cuadra` : `📊 Cuadre de pagos ${hoy}: hay diferencias`,
+    mensaje: lineas.join("\n"),
+    meta: { fecha: hoy },
+  });
 }

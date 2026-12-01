@@ -4,6 +4,9 @@ import { useActionState, useState } from "react";
 import { registrarPago, alternarRegresado, eliminarVenta } from "@/lib/actions/ventas";
 import { num, sol } from "@/lib/money";
 import { fechaLarga } from "@/lib/dates";
+import DatosYape from "./datos-yape";
+
+const DIGITALES = ["YAPE", "PLIN", "TRANSFERENCIA"];
 
 export type VentaFila = {
   id: number;
@@ -35,7 +38,13 @@ export type VentaFila = {
 
 function PagoForm({ venta, onListo }: { venta: VentaFila; onListo: () => void }) {
   const [estado, accion, pendiente] = useActionState(registrarPago, { ok: false });
+  const [metodo, setMetodo] = useState("EFECTIVO");
   const saldo = num(venta.saldo);
+
+  function poner(id: string, valor: string) {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (el) el.value = valor;
+  }
 
   return (
     <form
@@ -67,7 +76,13 @@ function PagoForm({ venta, onListo }: { venta: VentaFila; onListo: () => void })
           <label className="label" htmlFor={`metodo-${venta.id}`}>
             Método
           </label>
-          <select id={`metodo-${venta.id}`} name="metodo" className="input">
+          <select
+            id={`metodo-${venta.id}`}
+            name="metodo"
+            className="input"
+            value={metodo}
+            onChange={(e) => setMetodo(e.target.value)}
+          >
             <option value="EFECTIVO">Efectivo</option>
             <option value="YAPE">Yape</option>
             <option value="PLIN">Plin</option>
@@ -88,6 +103,15 @@ function PagoForm({ venta, onListo }: { venta: VentaFila; onListo: () => void })
           </button>
         </div>
       </div>
+      {DIGITALES.includes(metodo) && (
+        <div className="mt-2">
+          <DatosYape
+            sufijo={`pago-${venta.id}`}
+            onMonto={(m) => poner(`monto-${venta.id}`, m.toFixed(2))}
+            onReferencia={(r) => poner(`ref-${venta.id}`, r)}
+          />
+        </div>
+      )}
       {estado.error && (
         <p className="mt-2 text-xs font-semibold text-red-600">{estado.error}</p>
       )}

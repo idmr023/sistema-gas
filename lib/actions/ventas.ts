@@ -44,6 +44,12 @@ const esquemaPago = z.object({
   nota: z.string().trim().max(300),
 });
 
+/** Código de seguridad de Yape: exactamente 3 dígitos, o nada. */
+function codigoSeguridad(v: FormDataEntryValue | null): string | null {
+  const s = String(v ?? "").trim();
+  return /^\d{3}$/.test(s) ? s : null;
+}
+
 function entero(v: FormDataEntryValue | null): number | null {
   const n = Number(v);
   return v && Number.isInteger(n) && n > 0 ? n : null;
@@ -171,6 +177,7 @@ export async function crearVenta(
       monto: r2(datos.aCuenta),
       metodo: datos.metodoPago,
       referencia: null,
+      codigo: codigoSeguridad(formData.get("codigo")),
       nota: "Pago inicial",
       fecha: isoAFecha(datos.fecha),
     });
@@ -273,6 +280,7 @@ export async function registrarPago(
       monto: montoFinal,
       metodo: parsed.data.metodo,
       referencia: parsed.data.referencia || null,
+      codigo: codigoSeguridad(formData.get("codigo")),
       nota: notaFinal,
       fecha: isoAFecha(hoyISO()),
     });

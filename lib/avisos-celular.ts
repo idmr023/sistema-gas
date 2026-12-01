@@ -57,6 +57,7 @@ export async function procesarAviso(a: AvisoEntrante): Promise<ResultadoAviso> {
         monto: leido.reconocido ? leido.monto : null,
         pagador: leido.reconocido ? leido.pagador : null,
         referencia: leido.reconocido ? leido.referencia : null,
+        codigoSeguridad: leido.reconocido ? leido.codigo : null,
         resultado: leido.reconocido ? "PROCESANDO" : leido.app ? "IGNORADO" : "NO_RECONOCIDO",
       },
     });
@@ -79,6 +80,7 @@ export async function procesarAviso(a: AvisoEntrante): Promise<ResultadoAviso> {
       etiqueta: leido.etiqueta,
       pagador: leido.pagador,
       referencia: leido.referencia,
+      codigo: leido.codigo,
       recibidoEn,
       origen: "CELULAR",
     });

@@ -230,6 +230,17 @@ export function CelularForm({
             defaultValue={cfg.verificacion_minutos || "15"}
           />
         </div>
+        <div className="sm:max-w-xs">
+          <label className="label" htmlFor="resumen_hora">Resumen del cuadre de pagos (hora)</label>
+          <input
+            id="resumen_hora"
+            name="resumen_hora"
+            type="time"
+            className="input"
+            defaultValue={cfg.resumen_hora ?? "21:00"}
+          />
+          <p className="mt-1 text-xs text-slate-500">Vacío = sin resumen diario.</p>
+        </div>
         <Aviso estado={estado} />
         <button className="btn btn-primary" disabled={pendiente}>
           {pendiente ? "Guardando…" : "Guardar"}

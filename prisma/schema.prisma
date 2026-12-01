@@ -180,6 +180,8 @@ model Pago {
   origen     OrigenPago  @default(MANUAL)
   referencia String? // código de operación / operación Yape
   pagador    String? // quién pagó (para conciliar Yape)
+  // Código de seguridad de 3 dígitos que muestra Yape al pagador y al receptor.
+  codigoSeguridad String? @map("codigo_seguridad")
   nota       String?
   // Momento en que un aviso confiable del banco respaldó este pago (null = sin respaldo).
   verificadoEn DateTime? @map("verificado_en")
@@ -208,6 +210,7 @@ model AvisoPago {
   monto      Decimal? @db.Decimal(10, 2)
   pagador    String?
   referencia String?
+  codigoSeguridad String? @map("codigo_seguridad")
   // CONCILIADO | SIN_VENTA | IGNORADO | NO_RECONOCIDO
   resultado  String
   pagoId     Int?     @map("pago_id")

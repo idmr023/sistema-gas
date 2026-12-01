@@ -25,6 +25,7 @@ const CLAVES = [
   "imap_remitentes",
   "sonido_yape",
   "verificacion_minutos",
+  "resumen_hora",
 ] as const;
 
 const esquema = z.record(

@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   experimental: {
+    agentUpgrade: "security",
     // Esta app lee la sesión (cookie) en el layout y redirige a /login cuando
     // no hay sesión: por diseño esas rutas bloquean en el servidor. Con el
     // nivel "warning" (por defecto) Next valida cada página en desarrollo y

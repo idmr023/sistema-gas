@@ -22,6 +22,9 @@ services:
       # node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
       - key: AUTH_SECRET
         sync: false
+      # Lectura de fotos de comprobantes Yape con Claude (opcional)
+      - key: ANTHROPIC_API_KEY
+        sync: false
       - key: NEXT_PUBLIC_APP_NAME
         value: Sistema de Gas
       - key: NODE_VERSION

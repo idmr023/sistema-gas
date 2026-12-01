@@ -130,6 +130,7 @@ export async function revisarCorreo(): Promise<ResultadoRevision> {
             etiqueta: `Correo ${datos.etiqueta}`,
             pagador: datos.pagador,
             referencia: datos.referencia,
+            codigo: datos.codigo,
             recibidoEn: email?.date ?? new Date(),
             origen: "IMAP",
           });

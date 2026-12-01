@@ -3,6 +3,7 @@
 import { useActionState, useMemo, useRef, useState } from "react";
 import { crearVenta, type Resultado } from "@/lib/actions/ventas";
 import { num, sol } from "@/lib/money";
+import DatosYape from "./datos-yape";
 
 type Marca = { id: number; nombre: string; precioDefecto: unknown };
 type Repartidor = { id: number; nombre: string };
@@ -27,6 +28,7 @@ export default function VentaForm({
   const [valor, setValor] = useState("");
   const [aCuenta, setACuenta] = useState("");
   const [tel, setTel] = useState("");
+  const [metodoPago, setMetodoPago] = useState("EFECTIVO");
   const formRef = useRef<HTMLFormElement>(null);
   const exito = Boolean(estado.ok && estado.id);
 
@@ -224,7 +226,13 @@ export default function VentaForm({
             <label className="label" htmlFor="metodoPago">
               Método de pago
             </label>
-            <select id="metodoPago" name="metodoPago" className="input py-1.5">
+            <select
+              id="metodoPago"
+              name="metodoPago"
+              className="input py-1.5"
+              value={metodoPago}
+              onChange={(e) => setMetodoPago(e.target.value)}
+            >
               <option value="EFECTIVO">Efectivo</option>
               <option value="YAPE">Yape</option>
               <option value="PLIN">Plin</option>
@@ -273,6 +281,11 @@ export default function VentaForm({
             </p>
           </div>
         </div>
+        {["YAPE", "PLIN", "TRANSFERENCIA"].includes(metodoPago) && (
+          <div className="mt-3">
+            <DatosYape sufijo="venta" onMonto={(m) => setACuenta(m.toFixed(2))} />
+          </div>
+        )}
         <div className="mt-3">
           <label className="label" htmlFor="notas">
             Notas
