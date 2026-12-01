@@ -140,7 +140,12 @@ export default function VentaFila({ venta }: { venta: VentaFila }) {
   }
 
   async function borrar() {
-    if (!confirm(`¿Eliminar la venta #${venta.id}? Se borran sus pagos.`)) return;
+    if (
+      !confirm(
+        `¿Eliminar la venta #${venta.id}? Lo pagado por Yape/Plin vuelve a "Pagos recibidos por registrar" y se avisa al administrador.`,
+      )
+    )
+      return;
     setCargando(true);
     const r = await eliminarVenta(venta.id);
     setCargando(false);

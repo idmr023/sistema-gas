@@ -229,6 +229,7 @@ export async function registrarEvidencia(e: Evidencia): Promise<ResultadoEvidenc
       data: {
         estado: "CONFIRMADO",
         verificadoEn: new Date(),
+        aplicadoEn: new Date(),
         referencia: c.referencia ?? e.referencia,
         codigoSeguridad: c.codigoSeguridad ?? e.codigo,
         pagador: e.pagador ?? c.pagador,
@@ -289,12 +290,14 @@ export async function declararPagoDigital(d: {
   codigo?: string | null; // código de seguridad que el cajero leyó en el Yape del cliente
   nota: string | null;
   fecha: Date;
+  usuarioId?: number | null; // quién declaró (trazabilidad)
 }): Promise<{ verificado: boolean; pagoId: number }> {
   const desde = new Date(Date.now() - VENTANA_MS);
   const libres = await prisma.pago.findMany({
     where: {
       estado: "PENDIENTE",
       ventaId: null,
+      destino: null,
       origen: { in: ["CELULAR", "IMAP"] },
       verificadoEn: { not: null }, // solo evidencia confiable
       monto: d.monto,
@@ -309,10 +312,12 @@ export async function declararPagoDigital(d: {
 
   for (const libre of compatibles) {
     const { count } = await prisma.pago.updateMany({
-      where: { id: libre.id, estado: "PENDIENTE", ventaId: null },
+      where: { id: libre.id, estado: "PENDIENTE", ventaId: null, destino: null },
       data: {
         ventaId: d.ventaId,
         estado: "CONFIRMADO",
+        usuarioId: d.usuarioId ?? null,
+        aplicadoEn: new Date(),
         referencia: libre.referencia ?? d.referencia,
         codigoSeguridad: libre.codigoSeguridad ?? d.codigo ?? null,
         nota: unirNota(libre.nota, `Declarado por el cajero como ${d.metodo}`),
@@ -339,6 +344,7 @@ export async function declararPagoDigital(d: {
       estado: "POR_VERIFICAR",
       referencia: d.referencia,
       codigoSeguridad: d.codigo ?? null,
+      usuarioId: d.usuarioId ?? null,
       nota: unirNota(d.nota, "Esperando aviso del banco"),
     },
   });

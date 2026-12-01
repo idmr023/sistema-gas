@@ -50,6 +50,17 @@ function codigoSeguridad(v: FormDataEntryValue | null): string | null {
   return /^\d{3}$/.test(s) ? s : null;
 }
 
+/** Administrador = quien puede confirmar pagos sin aviso del banco. */
+async function esAdmin(rolId: number): Promise<boolean> {
+  return (await getPermisos(rolId)).includes("verificar_pagos");
+}
+
+/** Dinero que llegó por el banco y aún no tiene destino (venta / otro ingreso / gasto). */
+const LIBRE = { estado: "PENDIENTE", ventaId: null, destino: null } as const;
+
+/** Un cajero solo puede eliminar ventas recientes; las antiguas, el administrador. */
+const VENTANA_ELIMINAR_MS = 12 * 60 * 60 * 1000;
+
 function entero(v: FormDataEntryValue | null): number | null {
   const n = Number(v);
   return v && Number.isInteger(n) && n > 0 ? n : null;
@@ -133,7 +144,7 @@ export async function crearVenta(
   _prev: Resultado,
   formData: FormData,
 ): Promise<Resultado> {
-  await exigirPermisoApi("ventas");
+  const sesion = await exigirPermisoApi("ventas");
 
   let datos: z.infer<typeof esquemaVenta>;
   try {
@@ -142,7 +153,22 @@ export async function crearVenta(
     return { ok: false, error: "Revisa los datos de la venta." };
   }
 
-  if (datos.aCuenta > datos.total) {
+  // Venta creada desde un dinero ya recibido por el banco: el pago es ese, no se teclea.
+  const pagoId = entero(formData.get("pagoId"));
+  const pagoBanco = pagoId
+    ? await prisma.pago.findFirst({ where: { id: pagoId, ...LIBRE, verificadoEn: { not: null } } })
+    : null;
+  if (pagoId && !pagoBanco) {
+    return { ok: false, error: "Ese pago ya fue aplicado o no existe. Recarga la página." };
+  }
+  if (pagoBanco && num(pagoBanco.monto) > datos.total + 0.001) {
+    return {
+      ok: false,
+      error: `El pago recibido (S/ ${num(pagoBanco.monto).toFixed(2)}) supera el total de la venta (S/ ${datos.total.toFixed(2)}).`,
+    };
+  }
+
+  if (!pagoBanco && datos.aCuenta > datos.total) {
     return { ok: false, error: "Lo pagado a cuenta no puede superar el total." };
   }
 
@@ -166,11 +192,28 @@ export async function crearVenta(
       regresado: datos.regresado,
       repartidorId: datos.repartidorId,
       notas: datos.notas || null,
+      usuarioId: sesion.id,
     },
   });
 
   let porVerificar = false;
-  if (datos.aCuenta > 0 && esMetodoDigital(datos.metodoPago)) {
+  if (pagoBanco) {
+    // Reclamo atómico: si otro cajero lo aplicó en paralelo, se deshace la venta.
+    const { count } = await prisma.pago.updateMany({
+      where: { id: pagoBanco.id, ...LIBRE },
+      data: {
+        ventaId: venta.id,
+        estado: "CONFIRMADO",
+        usuarioId: sesion.id,
+        aplicadoEn: new Date(),
+        nota: [pagoBanco.nota, `Venta registrada desde el pago por ${sesion.nombre}`].filter(Boolean).join(" · "),
+      },
+    });
+    if (count !== 1) {
+      await prisma.venta.delete({ where: { id: venta.id } });
+      return { ok: false, error: "Otro usuario acaba de aplicar ese pago. Recarga la página." };
+    }
+  } else if (datos.aCuenta > 0 && esMetodoDigital(datos.metodoPago)) {
     // Yape / Plin / transferencia: no cuenta hasta que el banco lo confirme.
     const r = await declararPagoDigital({
       ventaId: venta.id,
@@ -180,6 +223,7 @@ export async function crearVenta(
       codigo: codigoSeguridad(formData.get("codigo")),
       nota: "Pago inicial",
       fecha: isoAFecha(datos.fecha),
+      usuarioId: sesion.id,
     });
     porVerificar = !r.verificado;
   } else if (datos.aCuenta > 0) {
@@ -196,6 +240,8 @@ export async function crearVenta(
         metodo: datos.metodoPago,
         origen: "MANUAL",
         nota: partesNota.join(" · "),
+        usuarioId: sesion.id,
+        aplicadoEn: new Date(),
       },
     });
   }
@@ -211,6 +257,8 @@ export async function crearVenta(
       `Total S/ ${r2(datos.total).toFixed(2)}`,
       final && num(final.saldo) > 0 ? `Saldo S/ ${num(final.saldo).toFixed(2)}` : "Pagado",
       porVerificar ? `${datos.metodoPago} S/ ${r2(datos.aCuenta).toFixed(2)} por verificar` : null,
+      pagoBanco ? `${pagoBanco.metodo} S/ ${num(pagoBanco.monto).toFixed(2)} ya recibido` : null,
+      `por ${sesion.nombre}`,
     ]
       .filter(Boolean)
       .join(" · "),
@@ -226,7 +274,7 @@ export async function registrarPago(
   _prev: Resultado,
   formData: FormData,
 ): Promise<Resultado> {
-  await exigirPermisoApiAlguno("pagos", "ventas");
+  const sesion = await exigirPermisoApiAlguno("pagos", "ventas");
 
   const raw = {
     ventaId: Number(formData.get("ventaId")),
@@ -283,6 +331,7 @@ export async function registrarPago(
       codigo: codigoSeguridad(formData.get("codigo")),
       nota: notaFinal,
       fecha: isoAFecha(hoyISO()),
+      usuarioId: sesion.id,
     });
     if (r.verificado) await recalcular(venta.id);
     else {
@@ -309,6 +358,8 @@ export async function registrarPago(
       nota: notaFinal,
       origen: "MANUAL",
       estado: "CONFIRMADO",
+      usuarioId: sesion.id,
+      aplicadoEn: new Date(),
     },
   });
 
@@ -318,7 +369,7 @@ export async function registrarPago(
   await notificar({
     tipo: "VENTA",
     titulo: `Pago registrado: S/ ${parsed.data.monto.toFixed(2)}`,
-    mensaje: `${venta.clienteNombre ?? "Cliente"} · venta #${venta.id}`,
+    mensaje: `${venta.clienteNombre ?? "Cliente"} · venta #${venta.id} · ${parsed.data.metodo} · por ${sesion.nombre}`,
     meta: { ventaId: venta.id },
   });
 
@@ -336,16 +387,71 @@ export async function registrarPago(
   return { ok: true, id: venta.id };
 }
 
+/**
+ * Elimina una venta sin hacer desaparecer dinero:
+ *  - lo recibido por el banco vuelve a "Pagos recibidos por registrar";
+ *  - lo cobrado a mano (efectivo, tarjeta…) solo lo puede borrar el administrador;
+ *  - un cajero solo elimina ventas recientes. Siempre se avisa al dueño.
+ */
 export async function eliminarVenta(id: number): Promise<Resultado> {
-  await exigirPermisoApi("ventas");
-  try {
-    await prisma.venta.delete({ where: { id } });
-  } catch {
-    return { ok: false, error: "No se pudo eliminar." };
+  const sesion = await exigirPermisoApi("ventas");
+  const admin = await esAdmin(sesion.rolId);
+
+  const venta = await prisma.venta.findUnique({ where: { id }, include: { pagos: true } });
+  if (!venta) return { ok: false, error: "Venta no encontrada." };
+
+  const delBanco = venta.pagos.filter((p) => p.verificadoEn);
+  const aMano = venta.pagos.filter((p) => !p.verificadoEn && p.estado === "CONFIRMADO");
+  const declarados = venta.pagos.filter((p) => !p.verificadoEn && p.estado !== "CONFIRMADO");
+
+  if (!admin && aMano.length) {
+    return {
+      ok: false,
+      error: "La venta tiene pagos cobrados a mano (efectivo, tarjeta…): solo el administrador puede eliminarla.",
+    };
   }
+  if (!admin && Date.now() - venta.createdAt.getTime() > VENTANA_ELIMINAR_MS) {
+    return { ok: false, error: "Solo el administrador puede eliminar ventas de más de 12 horas." };
+  }
+
+  await prisma.$transaction([
+    prisma.pago.updateMany({
+      where: { id: { in: delBanco.map((p) => p.id) } },
+      data: { ventaId: null, estado: "PENDIENTE", aplicadoEn: null },
+    }),
+    prisma.pago.deleteMany({ where: { id: { in: [...aMano, ...declarados].map((p) => p.id) } } }),
+    prisma.venta.delete({ where: { id } }),
+  ]);
+  for (const p of delBanco) {
+    await prisma.pago.update({
+      where: { id: p.id },
+      data: { nota: unir(p.nota, `Liberado al eliminar la venta #${id} (${sesion.nombre})`) },
+    });
+  }
+
+  const suma = (ps: typeof venta.pagos) => ps.reduce((s, p) => s + num(p.monto), 0);
+  await notificar({
+    tipo: "ALERTA",
+    titulo: `🗑 Venta #${id} eliminada por ${sesion.nombre}`,
+    mensaje: [
+      venta.clienteNombre ?? "Mostrador",
+      `${venta.cantidad} balón(es) · total S/ ${num(venta.total).toFixed(2)}`,
+      aMano.length ? `cobro a mano borrado: S/ ${suma(aMano).toFixed(2)}` : null,
+      delBanco.length ? `S/ ${suma(delBanco).toFixed(2)} del banco vuelve a "por registrar"` : null,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    meta: { ventaId: id, usuarioId: sesion.id },
+  });
+
   revalidatePath("/ventas");
+  revalidatePath("/pagos");
   revalidatePath("/dashboard");
   return { ok: true };
+}
+
+function unir(...partes: (string | null | undefined)[]): string {
+  return partes.filter(Boolean).join(" · ");
 }
 
 export async function alternarRegresado(id: number): Promise<Resultado> {
@@ -365,14 +471,32 @@ export async function eliminarPago(id: number): Promise<Resultado> {
   const sesion = await exigirPermisoApiAlguno("pagos", "ventas");
   const pago = await prisma.pago.findUnique({ where: { id } });
   if (!pago) return { ok: false, error: "Pago no encontrado." };
-  // Un pago respaldado por el banco es dinero real: no lo borra cualquiera.
-  if (pago.verificadoEn && !(await getPermisos(sesion.rolId)).includes("verificar_pagos")) {
-    return { ok: false, error: "Ese pago lo confirmó el banco: solo el administrador puede eliminarlo." };
+  // Dinero respaldado por el banco nunca se borra: se asigna o se clasifica.
+  if (pago.verificadoEn) {
+    return {
+      ok: false,
+      error: "Este dinero lo confirmó el banco y no se elimina: asígnalo a una venta o clasifícalo como otro ingreso.",
+    };
+  }
+  // Un cobro a mano ya cuenta como dinero en caja: solo el administrador lo borra.
+  if (pago.estado === "CONFIRMADO" && !(await esAdmin(sesion.rolId))) {
+    return { ok: false, error: "Ese pago ya está cobrado: solo el administrador puede eliminarlo." };
   }
   await prisma.pago.delete({ where: { id } });
   if (pago.ventaId) await recalcular(pago.ventaId);
+
+  if (pago.estado === "CONFIRMADO") {
+    await notificar({
+      tipo: "ALERTA",
+      titulo: `🗑 Pago eliminado: S/ ${num(pago.monto).toFixed(2)} (${pago.metodo})`,
+      mensaje: `Venta #${pago.ventaId ?? "—"} · por ${sesion.nombre}`,
+      meta: { pagoId: id, ventaId: pago.ventaId, usuarioId: sesion.id },
+    });
+  }
+
   revalidatePath("/ventas");
   revalidatePath("/pagos");
+  revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -395,10 +519,17 @@ export async function asignarPago(
   ]);
   if (!pago) return { ok: false, error: "Pago no encontrado." };
   if (!venta) return { ok: false, error: "Venta no encontrada." };
-  if (pago.estado === "CONFIRMADO") return { ok: false, error: "Ese pago ya está aplicado." };
+  if (pago.estado === "CONFIRMADO" || pago.destino) return { ok: false, error: "Ese pago ya está aplicado." };
   if (pago.ventaId) return { ok: false, error: "Ese pago ya está asignado a una venta." };
-  if (!pago.verificadoEn && !(await getPermisos(sesion.rolId)).includes("verificar_pagos")) {
+  if (!pago.verificadoEn && !(await esAdmin(sesion.rolId))) {
     return { ok: false, error: "Ese aviso no está respaldado por el banco: solo el administrador puede aplicarlo." };
+  }
+  // No se puede "inflar" una venta con dinero de otra operación.
+  if (num(pago.monto) > num(venta.saldo) + 0.001) {
+    return {
+      ok: false,
+      error: `El pago (S/ ${num(pago.monto).toFixed(2)}) supera el saldo de la venta #${ventaId} (S/ ${num(venta.saldo).toFixed(2)}).`,
+    };
   }
 
   // Si el cajero ya había declarado ese monto en la venta, este aviso lo respalda:
@@ -407,18 +538,18 @@ export async function asignarPago(
     where: { ventaId, estado: "POR_VERIFICAR", monto: pago.monto },
     orderBy: { createdAt: "asc" },
   });
-  if (declarado) await prisma.pago.delete({ where: { id: declarado.id } });
-
-  await prisma.pago.update({
-    where: { id: pagoId },
+  const { count } = await prisma.pago.updateMany({
+    where: { id: pagoId, estado: "PENDIENTE", ventaId: null, destino: null },
     data: {
       ventaId,
       estado: "CONFIRMADO",
-      nota: [pago.nota, "Asignado manualmente", declarado ? "reemplaza la declaración del cajero" : null]
-        .filter(Boolean)
-        .join(" · "),
+      usuarioId: sesion.id,
+      aplicadoEn: new Date(),
+      nota: unir(pago.nota, `Asignado por ${sesion.nombre}`, declarado ? "reemplaza la declaración del cajero" : null),
     },
   });
+  if (count !== 1) return { ok: false, error: "Ese pago cambió mientras tanto; recarga la página." };
+  if (declarado) await prisma.pago.delete({ where: { id: declarado.id } });
 
   const final = await recalcular(ventaId);
 
@@ -427,7 +558,7 @@ export async function asignarPago(
     titulo: `Pago de S/ ${num(pago.monto).toFixed(2)} asignado`,
     mensaje: `Venta #${ventaId}${venta.clienteNombre ? ` · ${venta.clienteNombre}` : ""}${
       final && num(final.saldo) > 0 ? ` · saldo S/ ${num(final.saldo).toFixed(2)}` : " · saldada"
-    }`,
+    } · por ${sesion.nombre}`,
     meta: { pagoId, ventaId },
   });
 
@@ -466,6 +597,116 @@ export async function confirmarPagoManual(pagoId: number): Promise<Resultado> {
 
   revalidatePath("/pagos");
   revalidatePath("/ventas");
+  revalidatePath("/dashboard");
+  return { ok: true, id: pagoId };
+}
+
+const esquemaClasificar = z.object({
+  pagoId: z.number().int().positive(),
+  destino: z.enum(["INGRESO_OTRO", "DEVOLUCION_GASTO"]),
+  gastoId: z.number().int().positive().nullable(),
+  motivo: z.string().trim().min(5, "Explica el motivo (mínimo 5 letras).").max(300),
+});
+
+/**
+ * Dinero recibido que no es una venta: no se borra, se clasifica como
+ * "otro ingreso" o como devolución de un gasto existente, con motivo.
+ * Queda a nombre de quien lo clasificó y se avisa al dueño.
+ */
+export async function clasificarPago(_prev: Resultado, formData: FormData): Promise<Resultado> {
+  const sesion = await exigirPermisoApiAlguno("pagos", "ventas");
+
+  const parsed = esquemaClasificar.safeParse({
+    pagoId: Number(formData.get("pagoId")),
+    destino: String(formData.get("destino") ?? ""),
+    gastoId: entero(formData.get("gastoId")),
+    motivo: String(formData.get("motivo") ?? ""),
+  });
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Datos inválidos." };
+  const { pagoId, destino, gastoId, motivo } = parsed.data;
+
+  const pago = await prisma.pago.findFirst({ where: { id: pagoId, ...LIBRE } });
+  if (!pago) return { ok: false, error: "Ese pago ya fue aplicado o no existe. Recarga la página." };
+  if (!pago.verificadoEn && !(await esAdmin(sesion.rolId))) {
+    return { ok: false, error: "Ese aviso no está respaldado por el banco: solo el administrador puede clasificarlo." };
+  }
+
+  let gasto = null;
+  if (destino === "DEVOLUCION_GASTO") {
+    if (!gastoId) return { ok: false, error: "Elige el gasto que se está devolviendo." };
+    gasto = await prisma.gasto.findUnique({ where: { id: gastoId } });
+    if (!gasto) return { ok: false, error: "Gasto no encontrado." };
+  }
+
+  const { count } = await prisma.pago.updateMany({
+    where: { id: pagoId, ...LIBRE },
+    data: {
+      estado: "CONFIRMADO",
+      destino,
+      gastoId: gasto?.id ?? null,
+      motivo,
+      usuarioId: sesion.id,
+      aplicadoEn: new Date(),
+    },
+  });
+  if (count !== 1) return { ok: false, error: "Ese pago cambió mientras tanto; recarga la página." };
+
+  const etiqueta =
+    destino === "INGRESO_OTRO"
+      ? "otro ingreso"
+      : `devolución del gasto #${gasto!.id} (${gasto!.tipo}, S/ ${num(gasto!.monto).toFixed(2)})`;
+  await notificar({
+    tipo: "ALERTA",
+    titulo: `💸 S/ ${num(pago.monto).toFixed(2)} clasificado como ${etiqueta}`,
+    mensaje: `${pago.pagador ?? "Sin nombre"} · ${pago.metodo} · "${motivo}" · por ${sesion.nombre}`,
+    meta: { pagoId, gastoId: gasto?.id ?? null, usuarioId: sesion.id },
+  });
+
+  revalidatePath("/ventas");
+  revalidatePath("/pagos");
+  revalidatePath("/dashboard");
+  return { ok: true, id: pagoId };
+}
+
+/**
+ * Corrige un error: devuelve un dinero del banco ya aplicado (a una venta o
+ * clasificado) a "por registrar". Solo el administrador; se avisa al dueño.
+ */
+export async function liberarPago(pagoId: number): Promise<Resultado> {
+  const sesion = await exigirPermisoApi("verificar_pagos");
+  const pago = await prisma.pago.findUnique({ where: { id: pagoId } });
+  if (!pago) return { ok: false, error: "Pago no encontrado." };
+  if (!pago.verificadoEn) return { ok: false, error: "Solo se liberan pagos recibidos por el banco." };
+  if (pago.estado === "PENDIENTE" && !pago.ventaId && !pago.destino) {
+    return { ok: false, error: "Ese pago ya está por registrar." };
+  }
+
+  await prisma.pago.update({
+    where: { id: pagoId },
+    data: {
+      estado: "PENDIENTE",
+      ventaId: null,
+      destino: null,
+      gastoId: null,
+      motivo: null,
+      aplicadoEn: null,
+      nota: unir(
+        pago.nota,
+        `Liberado por ${sesion.nombre}${pago.ventaId ? ` (estaba en venta #${pago.ventaId})` : pago.destino ? ` (era ${pago.destino})` : ""}`,
+      ),
+    },
+  });
+  if (pago.ventaId) await recalcular(pago.ventaId);
+
+  await notificar({
+    tipo: "ALERTA",
+    titulo: `↩ Pago de S/ ${num(pago.monto).toFixed(2)} vuelve a "por registrar"`,
+    mensaje: `${pago.ventaId ? `Quitado de la venta #${pago.ventaId}` : `Era ${pago.destino}`} · por ${sesion.nombre}`,
+    meta: { pagoId, ventaId: pago.ventaId, usuarioId: sesion.id },
+  });
+
+  revalidatePath("/ventas");
+  revalidatePath("/pagos");
   revalidatePath("/dashboard");
   return { ok: true, id: pagoId };
 }

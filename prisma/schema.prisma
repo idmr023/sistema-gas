@@ -52,6 +52,12 @@ enum EstadoCaja {
   CERRADA
 }
 
+/// Destino de un dinero recibido que NO es una venta (no se puede borrar: se clasifica).
+enum DestinoPago {
+  INGRESO_OTRO // otro ingreso (préstamo, aporte, etc.), con motivo
+  DEVOLUCION_GASTO // devuelve/reembolsa un gasto existente
+}
+
 enum TipoGasto {
   ALMUERZO
   TRANSPORTE
@@ -127,6 +133,8 @@ model Usuario {
   twoFactorEnabled    Boolean  @default(false) @map("two_factor_enabled")
   activo              Boolean  @default(true)
   cajas               Caja[]
+  ventas              Venta[]
+  pagos               Pago[]
   createdAt           DateTime @default(now()) @map("created_at")
   updatedAt           DateTime @updatedAt @map("updated_at")
 
@@ -158,6 +166,9 @@ model Venta {
   repartidorId   Int?        @map("repartidor_id")
   repartidor     Repartidor? @relation(fields: [repartidorId], references: [id], onDelete: SetNull)
   notas          String?
+  // Quién registró la venta (trazabilidad ante faltantes de caja).
+  usuarioId      Int?        @map("usuario_id")
+  usuario        Usuario?    @relation(fields: [usuarioId], references: [id], onDelete: SetNull)
   pagos          Pago[]
   createdAt      DateTime    @default(now()) @map("created_at")
   updatedAt      DateTime    @updatedAt @map("updated_at")
@@ -173,7 +184,8 @@ model Pago {
   id         Int         @id @default(autoincrement())
   fecha      DateTime    @db.Date
   ventaId    Int?        @map("venta_id")
-  venta      Venta?      @relation(fields: [ventaId], references: [id], onDelete: Cascade)
+  // Restrict: borrar una venta nunca arrastra sus pagos (el dinero no desaparece).
+  venta      Venta?      @relation(fields: [ventaId], references: [id], onDelete: Restrict)
   monto      Decimal     @db.Decimal(10, 2)
   metodo     MetodoPago  @default(EFECTIVO)
   estado     EstadoPago  @default(CONFIRMADO)
@@ -187,6 +199,15 @@ model Pago {
   verificadoEn DateTime? @map("verificado_en")
   // Momento en que se alertó al dueño de que el pago sigue sin verificar.
   alertadoEn   DateTime? @map("alertado_en")
+  // Dinero recibido que no es venta: a qué se destinó y por qué.
+  destino    DestinoPago?
+  gastoId    Int?        @map("gasto_id")
+  gasto      Gasto?      @relation(fields: [gastoId], references: [id], onDelete: Restrict)
+  motivo     String?
+  // Quién registró o aplicó el pago, y cuándo se aplicó.
+  usuarioId  Int?        @map("usuario_id")
+  usuario    Usuario?    @relation(fields: [usuarioId], references: [id], onDelete: SetNull)
+  aplicadoEn DateTime?   @map("aplicado_en")
   avisos     AvisoPago[]
   createdAt  DateTime    @default(now()) @map("created_at")
 
@@ -273,6 +294,7 @@ model Gasto {
   monto        Decimal   @db.Decimal(10, 2)
   colaboradores String?  // quiénes
   descripcion  String?
+  pagos        Pago[]
   createdAt    DateTime  @default(now()) @map("created_at")
 
   @@index([fecha])

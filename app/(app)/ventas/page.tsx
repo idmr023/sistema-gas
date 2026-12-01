@@ -6,6 +6,7 @@ import { exigirPermiso } from "@/lib/auth";
 import { isoAFecha, hoyISO, diasAtrasISO, fechaLarga } from "@/lib/dates";
 import { num, sol } from "@/lib/money";
 import VentaFila from "@/components/venta-fila";
+import PagosRecibidos from "@/components/pagos-recibidos";
 
 export const metadata = { title: "Ventas" };
 
@@ -119,6 +120,8 @@ async function VentasPageContent({
           + Nueva venta
         </Link>
       </div>
+
+      <PagosRecibidos />
 
       <form method="GET" className="card grid gap-3 sm:grid-cols-5">
         <div>

@@ -61,6 +61,10 @@ export async function guardarGasto(
 
 export async function eliminarGasto(id: number): Promise<ResultadoGasto> {
   await exigirPermisoApi("gastos");
+  // Un gasto con una devolución recibida por el banco queda como respaldo: no se borra.
+  if (await prisma.pago.count({ where: { gastoId: id } })) {
+    return { ok: false, error: "Este gasto tiene una devolución registrada: no se puede eliminar." };
+  }
   try {
     await prisma.gasto.delete({ where: { id } });
   } catch {

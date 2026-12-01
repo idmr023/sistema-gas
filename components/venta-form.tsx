@@ -8,6 +8,7 @@ import DatosYape from "./datos-yape";
 type Marca = { id: number; nombre: string; precioDefecto: unknown };
 type Repartidor = { id: number; nombre: string };
 type Cliente = { id: number; nombre: string; direccion: string | null; telefono: string | null };
+type PagoRecibido = { id: number; monto: number; metodo: string; pagador: string | null };
 
 const inicial: Resultado = { ok: false };
 
@@ -16,19 +17,22 @@ export default function VentaForm({
   repartidores,
   clientes,
   fecha,
+  pago = null,
 }: {
   marcas: Marca[];
   repartidores: Repartidor[];
   clientes: Cliente[];
   fecha: string;
+  /** Dinero ya recibido por el banco: la venta se registra con ese pago (monto y método fijos). */
+  pago?: PagoRecibido | null;
 }) {
   const [estado, accion, pendiente] = useActionState(crearVenta, inicial);
   const [marcaId, setMarcaId] = useState("");
   const [cantidad, setCantidad] = useState(1);
   const [valor, setValor] = useState("");
-  const [aCuenta, setACuenta] = useState("");
+  const [aCuenta, setACuenta] = useState(pago ? pago.monto.toFixed(2) : "");
   const [tel, setTel] = useState("");
-  const [metodoPago, setMetodoPago] = useState("EFECTIVO");
+  const [metodoPago, setMetodoPago] = useState(pago?.metodo ?? "EFECTIVO");
   const formRef = useRef<HTMLFormElement>(null);
   const exito = Boolean(estado.ok && estado.id);
 
@@ -64,6 +68,14 @@ export default function VentaForm({
     <form ref={formRef} action={accion} className="flex flex-col gap-5">
       <input type="hidden" name="fecha" value={fecha} />
       <input type="hidden" name="clienteId" id="clienteId" />
+      {pago && <input type="hidden" name="pagoId" value={pago.id} />}
+
+      {pago && !exito && (
+        <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">
+          💰 Registrando la venta del {pago.metodo} de {sol(pago.monto)}
+          {pago.pagador ? ` de ${pago.pagador}` : ""}. El pago ya llegó: solo elige el balón y la cantidad.
+        </p>
+      )}
 
       {estado.error && (
         <p className="rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-600">
@@ -119,6 +131,7 @@ export default function VentaForm({
               className="input"
               placeholder="Cliente de mostrador"
               autoComplete="off"
+              defaultValue={pago?.pagador ?? ""}
             />
           </div>
           <div className="sm:col-span-2">
@@ -232,6 +245,7 @@ export default function VentaForm({
               className="input py-1.5"
               value={metodoPago}
               onChange={(e) => setMetodoPago(e.target.value)}
+              disabled={Boolean(pago)}
             >
               <option value="EFECTIVO">Efectivo</option>
               <option value="YAPE">Yape</option>
@@ -262,6 +276,7 @@ export default function VentaForm({
               value={aCuenta}
               onChange={(e) => setACuenta(e.target.value)}
               placeholder="0.00"
+              readOnly={Boolean(pago)}
             />
           </div>
           <div>
@@ -281,7 +296,7 @@ export default function VentaForm({
             </p>
           </div>
         </div>
-        {["YAPE", "PLIN", "TRANSFERENCIA"].includes(metodoPago) && (
+        {!pago && ["YAPE", "PLIN", "TRANSFERENCIA"].includes(metodoPago) && (
           <div className="mt-3">
             <DatosYape sufijo="venta" onMonto={(m) => setACuenta(m.toFixed(2))} />
           </div>

@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { exigirPermiso, getPermisos } from "@/lib/auth";
 import { isoAFecha, hoyISO, diasAtrasISO, fechaLarga } from "@/lib/dates";
 import { num, sol } from "@/lib/money";
-import { eliminarPago } from "@/lib/actions/ventas";
+import { eliminarPago, liberarPago } from "@/lib/actions/ventas";
 import BotonEliminar from "@/components/boton-eliminar";
 import AsignarPago from "@/components/asignar-pago";
 import ConfirmarPago from "@/components/confirmar-pago";
@@ -61,6 +61,7 @@ async function PagosPageContent({
       where,
       include: {
         venta: { select: { id: true, clienteNombre: true, marca: { select: { nombre: true } } } },
+        usuario: { select: { nombre: true } },
       },
       orderBy: [{ fecha: "desc" }, { id: "desc" }],
       take: 300,
@@ -178,9 +179,20 @@ async function PagosPageContent({
               <tr key={p.id}>
                 <td>{fechaLarga(p.fecha.toISOString().slice(0, 10))}</td>
                 <td>
-                  <Link href={`/ventas?q=${p.venta?.clienteNombre ?? ""}`} className="font-semibold text-brand-600">
-                    #{p.ventaId ?? "—"} {p.venta?.clienteNombre ?? ""}
-                  </Link>
+                  {p.destino ? (
+                    <span className="text-xs">
+                      <b>{p.destino === "INGRESO_OTRO" ? "Otro ingreso" : `Devolución gasto #${p.gastoId}`}</b>
+                      <br />
+                      <span className="text-slate-500">
+                        {p.motivo}
+                        {p.usuario ? ` · ${p.usuario.nombre}` : ""}
+                      </span>
+                    </span>
+                  ) : (
+                    <Link href={`/ventas?q=${p.venta?.clienteNombre ?? ""}`} className="font-semibold text-brand-600">
+                      #{p.ventaId ?? "—"} {p.venta?.clienteNombre ?? ""}
+                    </Link>
+                  )}
                 </td>
                 <td>
                   <span
@@ -229,10 +241,25 @@ className={
                       />
                     </div>
                   )}
-                  <BotonEliminar
-                    accion={eliminarPago.bind(null, p.id)}
-                    mensaje="¿Eliminar este pago? Se recalcula el saldo."
-                  />
+                  {p.verificadoEn ? (
+                    // Dinero del banco: nunca se borra. El admin puede devolverlo a "por registrar".
+                    puedeVerificar &&
+                    (p.ventaId || p.destino) && (
+                      <BotonEliminar
+                        accion={liberarPago.bind(null, p.id)}
+                        mensaje="¿Quitar este pago de donde está aplicado y devolverlo a «por registrar»?"
+                        etiqueta="↩"
+                        titulo="Liberar (corregir asignación)"
+                      />
+                    )
+                  ) : (
+                    (p.estado !== "CONFIRMADO" || puedeVerificar) && (
+                      <BotonEliminar
+                        accion={eliminarPago.bind(null, p.id)}
+                        mensaje="¿Eliminar este pago? Se recalcula el saldo y se avisa al administrador."
+                      />
+                    )
+                  )}
                 </td>
               </tr>
             ))}
